@@ -222,15 +222,15 @@
   max-height: 180px;
 }
 
-/* Highlighted inline #tags */
+/* Highlighted inline #tags (keep display: inline to avoid WebKit contenteditable inline-block/NBSP glitches) */
 .fleeting-tag-inline {
-  display: inline-block;
   white-space: nowrap;
-  line-height: 1.45;
   color: var(--accent);
   background: var(--accent-soft);
-  padding: 0 0.42em;
+  padding: 0.08em 0.42em;
   border-radius: 999px;
   font-size: 0.9em;
   font-weight: 500;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }

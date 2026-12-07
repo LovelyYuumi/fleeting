@@ -3,6 +3,7 @@ import { buildTagTree } from "@/lib/tagTree";
 import { extractOutline } from "@/lib/outline";
 import { formatAccelerator } from "@/lib/platform";
 import { dehydrateMarkdownAssets } from "@/lib/tauri";
+import { findTagRanges } from "@/components/editor/tagHighlightExtension";
 import { translate } from "@/i18n";
 
 describe("buildTagTree", () => {
@@ -69,5 +70,19 @@ describe("i18n translate", () => {
   it("resolves nested keys and interpolates variables", () => {
     expect(translate("zh-CN", "settings.importSuccess", { count: 4 })).toBe("成功导入 4 篇笔记");
     expect(translate("en-US", "settings.importSuccess", { count: 4 })).toBe("Imported 4 notes");
+  });
+});
+
+describe("findTagRanges", () => {
+  it("highlights multiple tags including nested CJK tags after normal space or NBSP", () => {
+    expect(findTagRanges("#测试 #入门/指南").map((r) => r.tag)).toEqual(["#测试", "#入门/指南"]);
+    expect(findTagRanges("#测试\u00A0#入门/指南 #灵感").map((r) => r.tag)).toEqual([
+      "#测试",
+      "#入门/指南",
+      "#灵感",
+    ]);
+    expect(findTagRanges("color #FAF8F5 and #123 and #工作/架构").map((r) => r.tag)).toEqual([
+      "#工作/架构",
+    ]);
   });
 });

@@ -15,7 +15,6 @@ import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import Placeholder from "@tiptap/extension-placeholder";
 import Image from "@tiptap/extension-image";
-import Link from "@tiptap/extension-link";
 import { Markdown } from "@tiptap/markdown";
 import {
   Bold as BoldIcon,
@@ -166,15 +165,15 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           bold: false,
           heading: { levels: [1, 2, 3, 4] },
           codeBlock: { HTMLAttributes: { spellcheck: "false" } },
+          link: {
+            openOnClick: false,
+            autolink: true,
+          },
         }),
         FleetingBold,
         FleetingFormattingShortcuts,
         TaskList,
         TaskItem.configure({ nested: true }),
-        Link.configure({
-          openOnClick: false,
-          autolink: true,
-        }),
         Image.configure({
           allowBase64: true,
           inline: false,
@@ -313,7 +312,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         editor
           .chain()
           .focus()
-          .insertContentAt({ from: tagMenu.from, to: tagMenu.to }, `#${tagName} `)
+          .command(({ tr }) => {
+            tr.insertText(`#${tagName} `, tagMenu.from, tagMenu.to);
+            return true;
+          })
           .run();
         setTagMenu((prev) => ({ ...prev, active: false }));
       },

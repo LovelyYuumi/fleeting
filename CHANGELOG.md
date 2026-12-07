@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-07
+
+### Fixed
+- **Inline `#tag` rendering in macOS WKWebView**: Removed `display: inline-block` from `.fleeting-tag-inline` (which caused WebKit `contenteditable` to inject `&nbsp;` and desync inline spans after tags while keeping `white-space: nowrap` for non-wrapping pills), and added a post-`compositionend` decoration refresh in `TagHighlightExtension` so `#tags` committed via Chinese/CJK IME immediately render with pill styling.
+- **Tag autocomplete insertion**: Switched `applyTagSuggestion` from HTML-parsing `insertContentAt` to pure `tr.insertText` to prevent stray `&nbsp;` / HTML boundary issues.
+- **Duplicate Tiptap Link extension**: Configured `link` directly inside `StarterKit` to eliminate the Tiptap 3 duplicate extension warning.
+
 ## [0.1.1] - 2026-12-07
 
 ### Added
@@ -43,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bilingual UI (i18n)** in Simplified Chinese (`zh-CN`) and English (`en-US`).
 - **Open-source engineering**: MIT License, bilingual READMEs, `CONTRIBUTING.md`, `AGENTS.md`, `docs/BLUEPRINT.md`, and GitHub Actions CI & cross-platform release workflows.
 
-[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/LovelyYuumi/fleeting/releases/tag/v0.1.0

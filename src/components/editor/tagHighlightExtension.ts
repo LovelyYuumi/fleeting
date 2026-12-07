@@ -2,9 +2,37 @@ import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
-const TAG_REGEX = /(?:^|[\s([{\uFF08\u3010,\uFF0C\u3001;\uFF1B])(#[A-Za-z0-9_\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af][A-Za-z0-9_\-\/\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]*)/g;
+const TAG_REGEX =
+  /(?:^|[\s\u00A0\u200B\uFEFF([{\uFF08\u3010,\uFF0C\u3001;\uFF1B])(#[A-Za-z0-9_\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af][A-Za-z0-9_\-\/\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]*)/g;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?([0-9a-fA-F]{2})?$/;
 const PURE_NUM_RE = /^#[0-9]+$/;
+
+const TAG_HIGHLIGHT_KEY = new PluginKey<DecorationSet>("fleetingTagHighlight");
+const FORCE_REFRESH_META = "fleetingTagHighlightForceRefresh";
+
+export interface TagRange {
+  tag: string;
+  from: number;
+  to: number;
+}
+
+export function findTagRanges(text: string, basePos = 0): TagRange[] {
+  const ranges: TagRange[] = [];
+  TAG_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = TAG_REGEX.exec(text)) !== null) {
+    const full = match[0];
+    const tag = match[1].replace(/\/+$/, "");
+    if (!tag || tag === "#" || HEX_COLOR_RE.test(tag) || PURE_NUM_RE.test(tag)) {
+      continue;
+    }
+    const offsetInMatch = full.lastIndexOf(tag);
+    const from = basePos + match.index + offsetInMatch;
+    const to = from + tag.length;
+    ranges.push({ tag, from, to });
+  }
+  return ranges;
+}
 
 function buildDecorations(doc: Parameters<typeof DecorationSet.create>[0]): DecorationSet {
   const decorations: Decoration[] = [];
@@ -17,18 +45,10 @@ function buildDecorations(doc: Parameters<typeof DecorationSet.create>[0]): Deco
     // Skip inline code mark
     if (node.marks.some((m) => m.type.name === "code")) return;
 
-    const text = node.text;
-    TAG_REGEX.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = TAG_REGEX.exec(text)) !== null) {
-      const full = match[0];
-      const tag = match[1].replace(/\/+$/, "");
-      if (HEX_COLOR_RE.test(tag) || PURE_NUM_RE.test(tag)) continue;
-
-      const offsetInMatch = full.lastIndexOf(tag);
-      const from = pos + match.index + offsetInMatch;
-      const to = from + tag.length;
-      decorations.push(Decoration.inline(from, to, { class: "fleeting-tag-inline" }));
+    for (const range of findTagRanges(node.text, pos)) {
+      decorations.push(
+        Decoration.inline(range.from, range.to, { class: "fleeting-tag-inline" })
+      );
     }
   });
 
@@ -41,19 +61,40 @@ export const TagHighlightExtension = Extension.create({
   addProseMirrorPlugins() {
     return [
       new Plugin({
-        key: new PluginKey("fleetingTagHighlight"),
+        key: TAG_HIGHLIGHT_KEY,
         state: {
           init(_, { doc }) {
             return buildDecorations(doc);
           },
           apply(tr, oldSet) {
-            if (!tr.docChanged) return oldSet;
-            return buildDecorations(tr.doc);
+            if (
+              tr.docChanged ||
+              tr.getMeta(FORCE_REFRESH_META) ||
+              tr.getMeta("composition") !== undefined
+            ) {
+              return buildDecorations(tr.doc);
+            }
+            return oldSet;
           },
         },
         props: {
           decorations(state) {
-            return this.getState(state);
+            return TAG_HIGHLIGHT_KEY.getState(state);
+          },
+          handleDOMEvents: {
+            // In macOS WKWebView, ProseMirror suppresses DOM decoration wrapping during
+            // Chinese/CJK IME composition; dispatch a lightweight refresh right after
+            // compositionend so newly committed #tags immediately receive pill styling.
+            compositionend(view) {
+              const refresh = () => {
+                if (!view.isDestroyed && !view.composing) {
+                  view.dispatch(view.state.tr.setMeta(FORCE_REFRESH_META, true));
+                }
+              };
+              requestAnimationFrame(refresh);
+              window.setTimeout(refresh, 45);
+              return false;
+            },
           },
         },
       }),

@@ -1,6 +1,6 @@
 # Fleeting (闪念)
 
-![Version](https://img.shields.io/badge/version-v0.1.1-c85a32?style=flat-square)
+![Version](https://img.shields.io/badge/version-v0.1.2-c85a32?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-6b645b?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-23201c?style=flat-square)
 

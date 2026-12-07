@@ -1,6 +1,6 @@
 [package]
 name = "fleeting"
-version = "0.1.1"
+version = "0.1.2"
 description = "Fleeting — Fast, warm, open-source cross-platform quick-capture & lightweight Markdown notes app"
 authors = ["Fleeting Contributors"]
 license = "MIT"
