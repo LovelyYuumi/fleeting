@@ -30,6 +30,64 @@
 
 ---
 
+## 安装指南
+
+### 方式一：一键安装脚本（推荐）
+
+#### macOS（自动适配 Apple Silicon / Intel）
+
+打开 **终端（Terminal）** 运行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.sh | bash
+```
+
+脚本会自动完成以下操作：
+- 自动识别 Apple Silicon（M 系列芯片）或 Intel 芯片，从 GitHub Releases 下载对应的 `.dmg`。
+- 自动挂载并将 `Fleeting.app` 安装到 `/Applications`（无写权限时自动回退到 `~/Applications`）。
+- 自动执行 `xattr -cr` 解除未签名开源应用的 macOS Gatekeeper 拦截，装完即可直接打开。
+
+> **升级或安装指定版本**：升级时重新执行上述命令即可覆盖更新；如需安装指定版本：
+> ```bash
+> VERSION=v0.1.0 curl -fsSL https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.sh | bash
+> ```
+
+#### Windows（Windows 10 / 11）
+
+打开 **PowerShell** 运行：
+
+```powershell
+irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.ps1 | iex
+```
+
+> **可选参数**：
+> - 静默安装：`$env:FLEETING_SILENT="1"; irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.ps1 | iex`
+> - 指定版本：`$env:FLEETING_VERSION="v0.1.0"; irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.ps1 | iex`
+
+---
+
+### 方式二：从 GitHub Releases 手动下载安装包
+
+前往 [Releases 页面](https://github.com/LovelyYuumi/fleeting/releases) 下载对应平台安装包：
+
+- **macOS**：
+  1. Apple Silicon（M1/M2/M3/M4）下载 `Fleeting_*_aarch64.dmg`；Intel 芯片下载 `Fleeting_*_x64.dmg`。
+  2. 双击打开 `.dmg`，将 **Fleeting** 拖入 **Applications（应用程序）** 文件夹。
+  3. 由于开源项目未购买每年 $99 的 Apple 公证证书，首次打开若提示「已损坏，无法打开」或「无法验证开发者」，在终端执行一次以下命令即可放行：
+     ```bash
+     xattr -cr /Applications/Fleeting.app
+     ```
+- **Windows**：
+  1. 下载 `Fleeting_*_x64-setup.exe`（推荐）或 `Fleeting_*_x64_en-US.msi`。
+  2. 双击运行安装向导；若弹出 Windows SmartScreen 提示，点击「更多信息」→「仍要运行」。
+
+### 卸载方式
+
+- **macOS**：直接将 `/Applications/Fleeting.app` 移入废纸篓即可（笔记数据默认保留在 `~/Library/Application Support/com.fleeting.notes/`，如需彻底清除可一并删除）。
+- **Windows**：在「系统设置 → 应用 → 已安装的应用」中卸载 **Fleeting**（笔记数据保留在 `%APPDATA%\com.fleeting.notes\`）。
+
+---
+
 ## 常用快捷键
 
 | 功能 | macOS | Windows |

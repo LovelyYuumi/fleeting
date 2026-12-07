@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- One-click installation scripts for macOS (`scripts/install.sh`, with automatic architecture detection & Gatekeeper quarantine cleanup) and Windows (`scripts/install.ps1`, PowerShell installer).
+- Comprehensive installation and uninstall instructions in `README.md` and `README.zh-CN.md`.
+
+### Fixed
+- Specified `"packageManager": "pnpm@12.23.0"` in `package.json` so `pnpm/action-setup@v4` succeeds in GitHub Actions CI & Release workflows, and added atomic release publishing after all platform builds complete.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added

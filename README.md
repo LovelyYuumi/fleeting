@@ -31,6 +31,64 @@ Capture fleeting thoughts in under half a second from anywhere on your desktop�
 
 ---
 
+## Installation
+
+### Option 1: One-Click Install Script (Recommended)
+
+#### macOS (Apple Silicon & Intel)
+
+Open **Terminal** and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.sh | bash
+```
+
+What this script does automatically:
+- Detects Apple Silicon (`arm64`) or Intel (`x86_64`) and downloads the matching `.dmg` from the latest GitHub Release.
+- Installs `Fleeting.app` into `/Applications` (or `~/Applications` if `/Applications` is not writable).
+- Clears macOS Gatekeeper quarantine (`xattr -cr`) so you can launch immediately.
+
+> **Install a specific version** or **upgrade**: re-run the same command anytime, or pin a version with:
+> ```bash
+> VERSION=v0.1.0 curl -fsSL https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.sh | bash
+> ```
+
+#### Windows (Windows 10 / 11)
+
+Open **PowerShell** and run:
+
+```powershell
+irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.ps1 | iex
+```
+
+> **Optional flags**:
+> - Silent install: `$env:FLEETING_SILENT="1"; irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.ps1 | iex`
+> - Specific version: `$env:FLEETING_VERSION="v0.1.0"; irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.ps1 | iex`
+
+---
+
+### Option 2: Manual Download from GitHub Releases
+
+Download the prebuilt installer from the [Releases page](https://github.com/LovelyYuumi/fleeting/releases):
+
+- **macOS**:
+  1. Download `Fleeting_*_aarch64.dmg` (Apple Silicon M1/M2/M3/M4) or `Fleeting_*_x64.dmg` (Intel).
+  2. Open the `.dmg` and drag **Fleeting** into **Applications**.
+  3. Because Fleeting is an independent open-source app without a paid Apple notarization certificate, if macOS displays *"Fleeting is damaged and can't be opened"* or *"unidentified developer"*, run once in Terminal:
+     ```bash
+     xattr -cr /Applications/Fleeting.app
+     ```
+- **Windows**:
+  1. Download `Fleeting_*_x64-setup.exe` (recommended) or `Fleeting_*_x64_en-US.msi`.
+  2. Double-click to install. If Windows SmartScreen prompts, click **More info** → **Run anyway**.
+
+### Uninstall
+
+- **macOS**: Delete `/Applications/Fleeting.app` (notes are safely kept in `~/Library/Application Support/com.fleeting.notes/` unless you remove that folder).
+- **Windows**: Uninstall **Fleeting** from *Settings → Apps → Installed apps* (notes are kept in `%APPDATA%\com.fleeting.notes\`).
+
+---
+
 ## Keyboard Shortcuts
 
 | Action | macOS | Windows |
