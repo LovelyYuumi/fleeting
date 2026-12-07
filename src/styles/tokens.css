@@ -1,0 +1,110 @@
+:root {
+  color-scheme: light dark;
+
+  /* Reflect <meta name="color-scheme"> override in CSS so light-dark() follows it */
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Warm Paper (Light) & Warm Charcoal (Dark) Design Tokens */
+  --bg-canvas: light-dark(#faf8f5, #1c1b19);
+  --bg-sidebar: light-dark(#f3efea, #171614);
+  --bg-list: light-dark(#f7f4ef, #191816);
+  --bg-elevated: light-dark(#ffffff, #252421);
+  --bg-hover: light-dark(rgba(35, 32, 28, 0.045), rgba(236, 231, 223, 0.06));
+  --bg-active: light-dark(rgba(35, 32, 28, 0.08), rgba(236, 231, 223, 0.1));
+  --bg-code: light-dark(#f2ede6, #24221f);
+  --bg-kbd: light-dark(#eee9e1, #2c2a26);
+
+  --border-subtle: light-dark(rgba(38, 34, 28, 0.085), rgba(245, 240, 232, 0.085));
+  --border-strong: light-dark(rgba(38, 34, 28, 0.15), rgba(245, 240, 232, 0.16));
+
+  --text-primary: light-dark(#23201c, #ece7df);
+  --text-secondary: light-dark(#6b645b, #a39b91);
+  --text-muted: light-dark(#9a9287, #726b63);
+
+  /* Cinnabar / Warm Terracotta Accent */
+  --accent: light-dark(#c85a32, #e07a52);
+  --accent-hover: light-dark(#b34d28, #ea8b66);
+  --accent-soft: light-dark(rgba(200, 90, 50, 0.11), rgba(224, 122, 82, 0.17));
+  --accent-ring: light-dark(rgba(200, 90, 50, 0.28), rgba(224, 122, 82, 0.35));
+
+  --success: light-dark(#3b7a57, #68b087);
+  --danger: light-dark(#c93b3b, #e56b6b);
+  --danger-soft: light-dark(rgba(201, 59, 59, 0.1), rgba(229, 107, 107, 0.15));
+
+  /* Shadows */
+  --shadow-card: light-dark(
+    0 1px 2px rgba(35, 32, 28, 0.05),
+    0 1px 2px rgba(0, 0, 0, 0.25)
+  );
+  --shadow-float: light-dark(
+    0 14px 40px -8px rgba(35, 32, 28, 0.18),
+    0 16px 44px -8px rgba(0, 0, 0, 0.56)
+  );
+
+  /* Scrollbars (>= 3:1 contrast against warm paper / warm charcoal) */
+  --scrollbar-thumb: light-dark(#8b8378, #7b746b);
+  --scrollbar-track: transparent;
+
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  --font-serif: "New York", "Songti SC", "STSong", Georgia, serif;
+  --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", ui-monospace, Menlo, Consolas, monospace;
+
+  --editor-font-size: 15px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+}
+
+/* Native Modal Dialogs */
+dialog {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
+  padding: 0;
+  margin: auto;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 48px);
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: light-dark(rgba(28, 24, 20, 0.3), rgba(0, 0, 0, 0.56));
+  backdrop-filter: blur(4px);
+}
+
+/* Standard Scrollbar Styling + WebKit Fallback */
+.fleeting-scroll {
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
+}
+
+@supports not (scrollbar-color: auto) {
+  .fleeting-scroll {
+    scrollbar-width: auto;
+  }
+  .fleeting-scroll::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  .fleeting-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  .fleeting-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}

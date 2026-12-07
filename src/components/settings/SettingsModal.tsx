@@ -1,0 +1,400 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Archive, FolderOpen, RotateCcw, Upload, X } from "lucide-react";
+import { api, isTauriRuntime } from "@/lib/tauri";
+import { formatAccelerator, keyboardEventToAccelerator } from "@/lib/platform";
+import { useModalDialog } from "@/lib/dialogDismiss";
+import { useSettingsStore } from "@/stores/useSettingsStore";
+import { translate } from "@/i18n";
+import type { LanguageCode, ThemePreference } from "@/types";
+
+interface SettingsModalProps {
+  open: boolean;
+  onClose: () => void;
+  onNotesImported: (count: number) => void;
+  onExportSuccess: (msg: string) => void;
+}
+
+export function SettingsModal({
+  open,
+  onClose,
+  onNotesImported,
+  onExportSuccess,
+}: SettingsModalProps) {
+  const { settings, appInfo, patchSettings } = useSettingsStore();
+  const language = settings.language;
+  const t = useCallback(
+    (k: string, vars?: Record<string, string | number>) => translate(language, k, vars),
+    [language]
+  );
+
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const [recordingField, setRecordingField] = useState<"quick" | "main" | null>(null);
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useModalDialog(dialogRef, open, () => {
+    setRecordingField(null);
+    setShortcutError(null);
+    onClose();
+  });
+
+  // Global shortcut recorder listener
+  useEffect(() => {
+    if (!recordingField) return;
+    const onKeyDown = async (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecordingField(null);
+        return;
+      }
+      const acc = keyboardEventToAccelerator(e);
+      if (!acc) return;
+      setShortcutError(null);
+      try {
+        if (recordingField === "quick") {
+          await patchSettings({ quickCaptureShortcut: acc });
+        } else {
+          await patchSettings({ mainWindowShortcut: acc });
+        }
+        setRecordingField(null);
+      } catch {
+        setShortcutError(t("settings.shortcutError"));
+        setRecordingField(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [recordingField, patchSettings, t]);
+
+  const handleImportMarkdown = async () => {
+    if (!isTauriRuntime() || busy) return;
+    setBusy(true);
+    try {
+      const selected = await api.pickImportMarkdownFiles();
+      if (!selected) return;
+      const paths = Array.isArray(selected) ? selected : [selected];
+      const res = await api.importMarkdownFiles(paths);
+      onNotesImported(res.importedCount);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportZip = async () => {
+    if (!isTauriRuntime() || busy) return;
+    setBusy(true);
+    try {
+      const dest = await api.pickSaveZipPath();
+      if (!dest) return;
+      const res = await api.exportAllMarkdownZip(dest);
+      onExportSuccess(
+        t("settings.exportSuccess", {
+          count: res.noteCount,
+          assets: res.attachmentCount,
+        })
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const themes: { value: ThemePreference; label: string }[] = [
+    { value: "system", label: t("settings.themeSystem") },
+    { value: "light", label: t("settings.themeLight") },
+    { value: "dark", label: t("settings.themeDark") },
+  ];
+
+  const langs: { value: LanguageCode; label: string }[] = [
+    { value: "zh-CN", label: "简体中文" },
+    { value: "en-US", label: "English" },
+  ];
+
+  return (
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: "any" } as Record<string, string>)}
+      aria-labelledby="settings-dialog-title"
+      className="w-[540px] overflow-hidden"
+    >
+      <div className="flex max-h-[82vh] flex-col">
+        {/* Header */}
+        <div
+          className="flex items-center justify-between border-b px-5 py-3.5"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <h1
+            id="settings-dialog-title"
+            className="text-[15px] font-semibold"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {t("settings.title")}
+          </h1>
+          <button
+            type="button"
+            aria-label={t("common.close")}
+            onClick={() => dialogRef.current?.close()}
+            className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)]"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="fleeting-scroll flex-1 space-y-6 overflow-y-auto px-5 py-4 text-[13px]">
+          {/* Appearance */}
+          <Section title={t("settings.appearance")}>
+            <SettingRow label={t("settings.theme")}>
+              <div
+                className="inline-flex rounded-lg p-0.5"
+                style={{ background: "var(--bg-sidebar)" }}
+              >
+                {themes.map((opt) => {
+                  const active = settings.theme === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => void patchSettings({ theme: opt.value })}
+                      className="rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors"
+                      style={{
+                        background: active ? "var(--bg-elevated)" : "transparent",
+                        color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                        boxShadow: active ? "var(--shadow-card)" : "none",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </SettingRow>
+
+            <SettingRow label={t("settings.language")}>
+              <div
+                className="inline-flex rounded-lg p-0.5"
+                style={{ background: "var(--bg-sidebar)" }}
+              >
+                {langs.map((opt) => {
+                  const active = settings.language === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => void patchSettings({ language: opt.value })}
+                      className="rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors"
+                      style={{
+                        background: active ? "var(--bg-elevated)" : "transparent",
+                        color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                        boxShadow: active ? "var(--shadow-card)" : "none",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </SettingRow>
+
+            <SettingRow label={t("settings.fontSize")}>
+              <div className="flex items-center gap-1.5">
+                {[14, 15, 16, 17].map((sz) => {
+                  const active = settings.fontSize === sz;
+                  return (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => void patchSettings({ fontSize: sz })}
+                      className="h-7 w-9 rounded-md border text-[12px] font-medium transition-colors"
+                      style={{
+                        background: active ? "var(--accent-soft)" : "transparent",
+                        borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                        color: active ? "var(--accent)" : "var(--text-secondary)",
+                      }}
+                    >
+                      {sz}
+                    </button>
+                  );
+                })}
+              </div>
+            </SettingRow>
+          </Section>
+
+          {/* Global Shortcuts */}
+          <Section title={t("settings.shortcuts")}>
+            <SettingRow label={t("settings.quickShortcut")}>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRecordingField("quick")}
+                  className="min-w-[132px] rounded-lg border px-3 py-1.5 text-center text-[12px] font-medium transition-colors"
+                  style={{
+                    background:
+                      recordingField === "quick" ? "var(--accent-soft)" : "var(--bg-sidebar)",
+                    borderColor:
+                      recordingField === "quick" ? "var(--accent)" : "var(--border-subtle)",
+                    color:
+                      recordingField === "quick" ? "var(--accent)" : "var(--text-primary)",
+                  }}
+                >
+                  {recordingField === "quick"
+                    ? t("settings.recording")
+                    : formatAccelerator(settings.quickCaptureShortcut) ||
+                      t("settings.clickToRecord")}
+                </button>
+                <button
+                  type="button"
+                  title={t("settings.resetDefault")}
+                  onClick={() => void patchSettings({ quickCaptureShortcut: "Control+Alt+N" })}
+                  className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <RotateCcw size={13} />
+                </button>
+              </div>
+            </SettingRow>
+
+            <SettingRow label={t("settings.mainShortcut")}>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRecordingField("main")}
+                  className="min-w-[132px] rounded-lg border px-3 py-1.5 text-center text-[12px] font-medium transition-colors"
+                  style={{
+                    background:
+                      recordingField === "main" ? "var(--accent-soft)" : "var(--bg-sidebar)",
+                    borderColor:
+                      recordingField === "main" ? "var(--accent)" : "var(--border-subtle)",
+                    color:
+                      recordingField === "main" ? "var(--accent)" : "var(--text-primary)",
+                  }}
+                >
+                  {recordingField === "main"
+                    ? t("settings.recording")
+                    : formatAccelerator(settings.mainWindowShortcut) ||
+                      t("settings.clickToRecord")}
+                </button>
+                <button
+                  type="button"
+                  title={t("settings.resetDefault")}
+                  onClick={() => void patchSettings({ mainWindowShortcut: "Control+Alt+M" })}
+                  className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <RotateCcw size={13} />
+                </button>
+              </div>
+            </SettingRow>
+
+            {shortcutError && (
+              <p className="text-[12px]" style={{ color: "var(--danger)" }}>
+                {shortcutError}
+              </p>
+            )}
+          </Section>
+
+          {/* System */}
+          <Section title={t("settings.system")}>
+            <SettingRow label={t("settings.autostart")}>
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={settings.autostart}
+                  onChange={(e) => void patchSettings({ autostart: e.target.checked })}
+                  className="h-4 w-4 accent-[var(--accent)] cursor-pointer"
+                />
+              </label>
+            </SettingRow>
+          </Section>
+
+          {/* Data & Backup */}
+          <Section title={t("settings.data")}>
+            {appInfo && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                    {t("settings.dataDir")}
+                  </div>
+                  <div
+                    className="truncate text-[11px] mt-0.5"
+                    style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}
+                  >
+                    {appInfo.dataDir}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => isTauriRuntime() && void api.openDataFolder()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium hover:bg-[var(--bg-hover)]"
+                  style={{
+                    borderColor: "var(--border-strong)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <FolderOpen size={13} />
+                  {t("settings.openFolder")}
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleImportMarkdown}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                style={{
+                  borderColor: "var(--border-strong)",
+                  color: "var(--text-primary)",
+                }}
+              >
+                <Upload size={14} />
+                {t("settings.importMd")}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleExportZip}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium text-white transition-colors"
+                style={{ background: "var(--accent)" }}
+              >
+                <Archive size={14} />
+                {t("settings.exportZip")}
+              </button>
+            </div>
+          </Section>
+
+          {appInfo && (
+            <div className="pt-1 text-center text-[11px]" style={{ color: "var(--text-muted)" }}>
+              Fleeting v{appInfo.version} · MIT Open Source
+            </div>
+          )}
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="space-y-3">
+      <h2
+        className="text-[11.5px] font-semibold tracking-wider uppercase"
+        style={{ color: "var(--text-muted)" }}
+      >
+        {title}
+      </h2>
+      <div className="space-y-3">{children}</div>
+    </section>
+  );
+}
+
+function SettingRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <span style={{ color: "var(--text-primary)" }}>{label}</span>
+      {children}
+    </div>
+  );
+}

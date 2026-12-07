@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to **Fleeting** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-07
+
+### Added
+- **Multi-window desktop architecture (Tauri 2 + Rust + React 19)** supporting **macOS** and **Windows**, resident in the system tray with single-instance protection and optional launch-at-login.
+- **Global Quick Capture window** (`⌃⌥N` on macOS / `Ctrl+Alt+N` on Windows) with instant toggle show/hide, `⌘↵` / `Ctrl+Enter` save-and-hide, automatic unsaved draft persistence, and direct clipboard screenshot paste.
+- **Global Main Workspace toggle** (`⌃⌥M` on macOS / `Ctrl+Alt+M` on Windows), with customizable shortcut recording in Settings.
+- **Warm Editorial three-pane workspace + collapsible Right Inspector**:
+  - Left Sidebar (`⌘B` / `Ctrl+B`): Smart Views (All, Pinned, Tasks, Trash) with live counts, hierarchical nested `#tag` tree (`#work/ideas`) with inline rename, theme quick-toggle, and version indicator.
+  - Note Stream List (`⌘⇧L` / `Ctrl+Shift+L`): Timeline cards with pin indicators, task progress badges, clickable `#tag` filters, inline list search (`⌘F`), and drag-to-resize split panes.
+  - Real-time Markdown Editor (Tiptap 3 + `@tiptap/markdown`): Live headings, task checklists, quotes, code blocks, inline `#tag` highlighting & autocomplete, clipboard/drag-and-drop image attachments, and native image lightbox.
+  - Right Inspector (`⌥⌘B` / `Ctrl+Alt+B`): Aligned segmented tabs for Document Outline (TOC jump), Version History snapshots with one-click restore, and Note Info.
+  - Focus / Zen Mode (`⌘\` / `Ctrl+\`) to collapse all surrounding panes at once.
+- **Pin Any Note to Desktop** (`⌥⌘P` / `Ctrl+Alt+P`): Detach any note into an always-on-top mini window with adjustable opacity and live two-way sync.
+- **Command Palette (`⌘K` / `Ctrl+K`) & Keyboard Shortcuts Cheat Sheet (`⌘/` / `Ctrl+/`)**.
+- **Local-first SQLite storage (WAL mode)** with zero-dependency CJK-aware FTS5 full-text search (single-character Chinese, multi-character phrases, and English prefix queries), soft-delete Trash, automatic debounced revision snapshots, single `.md` export, full `.zip` backup export (with attachments), and batch Markdown import.
+- **Bilingual UI (i18n)** in Simplified Chinese (`zh-CN`) and English (`en-US`).
+- **Open-source engineering**: MIT License, bilingual READMEs, `CONTRIBUTING.md`, `AGENTS.md`, `docs/BLUEPRINT.md`, and GitHub Actions CI & cross-platform release workflows.
+
+[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/LovelyYuumi/fleeting/releases/tag/v0.1.0
