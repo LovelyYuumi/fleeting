@@ -7,12 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-07
+
 ### Added
-- One-click installation scripts for macOS (`scripts/install.sh`, with automatic architecture detection & Gatekeeper quarantine cleanup) and Windows (`scripts/install.ps1`, PowerShell installer).
+- One-click installation scripts for macOS (`scripts/install.sh`, with automatic architecture detection, Gatekeeper quarantine cleanup, and rate-limit-free GitHub release redirect) and Windows (`scripts/install.ps1`).
+- Native `<dialog>` confirmation modal (`ConfirmDialog`) for destructive Trash actions (**Empty Trash** and **Delete Permanently**), with safe `Cancel` default focus.
 - Comprehensive installation and uninstall instructions in `README.md` and `README.zh-CN.md`.
 
 ### Fixed
-- Specified `"packageManager": "pnpm@12.23.0"` in `package.json` so `pnpm/action-setup@v4` succeeds in GitHub Actions CI & Release workflows, and added atomic release publishing after all platform builds complete.
+- **Empty Trash confirmation bug**: Replaced unreliable `window.confirm()` in macOS WKWebView/Tauri with an explicit native `<dialog>` confirmation modal so Trash is never cleared before explicit user confirmation, and added confirmation protection to single-note permanent deletion.
+- **Autosave & cross-window sync race**: Prevented self-echoed `fleeting://notes-changed` events from overwriting the active editor or jumping the cursor mid-typing in both `MainWindow` and `PinnedNoteWindow`.
+- **Pending edit loss on fast switch**: Flushed pending debounced edits before switching notes, creating notes, exporting, deleting, or opening/closing pinned desktop windows.
+- **Editor formatting shortcuts**: Fixed stale editor closure in `MarkdownEditor` so `⌘⇧T` / `Ctrl+Shift+T` (Task List), `⌥⌘C` / `Ctrl+Alt+C` (Code Block), and `⌘1/2/3` (Headings) always execute reliably.
+- **IME & Escape handling**: Respected `isComposing` and event propagation so pressing `Esc` to close `#tag` autocomplete or cancel Chinese IME candidates does not hide `QuickCaptureWindow`, and pressing `Esc` while recording a global shortcut does not close `SettingsModal`.
+- **Quick Capture double-submit**: Guarded `⌘↵` / `Ctrl+Enter` against duplicate note creation on rapid double press.
+- **Global shortcut rollback**: Rolled back to previously active global shortcuts in Rust and restored UI settings state if registering a newly recorded shortcut fails.
+- **Cross-window note reveal**: Opening a note from a Pinned window or Command Palette while filtered in Trash or a tag view now automatically reveals the note in the main list.
+- **GitHub Actions CI & Release**: Specified `"packageManager": "pnpm@12.23.0"` in `package.json` and added atomic release publishing after all platform builds succeed.
 
 ## [0.1.0] - 2026-12-07
 
@@ -32,5 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bilingual UI (i18n)** in Simplified Chinese (`zh-CN`) and English (`en-US`).
 - **Open-source engineering**: MIT License, bilingual READMEs, `CONTRIBUTING.md`, `AGENTS.md`, `docs/BLUEPRINT.md`, and GitHub Actions CI & cross-platform release workflows.
 
-[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/LovelyYuumi/fleeting/releases/tag/v0.1.0

@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Extension } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Bold from "@tiptap/extension-bold";
@@ -48,6 +49,21 @@ const FleetingBold = Bold.extend({
     return {
       "Mod-Shift-b": () => this.editor.commands.toggleBold(),
       "Mod-Shift-B": () => this.editor.commands.toggleBold(),
+    };
+  },
+});
+
+const FleetingFormattingShortcuts = Extension.create({
+  name: "fleetingFormattingShortcuts",
+  addKeyboardShortcuts() {
+    return {
+      "Mod-Shift-t": () => this.editor.commands.toggleTaskList(),
+      "Mod-Shift-T": () => this.editor.commands.toggleTaskList(),
+      "Mod-Alt-c": () => this.editor.commands.toggleCodeBlock(),
+      "Mod-Alt-C": () => this.editor.commands.toggleCodeBlock(),
+      "Mod-1": () => this.editor.commands.toggleHeading({ level: 1 }),
+      "Mod-2": () => this.editor.commands.toggleHeading({ level: 2 }),
+      "Mod-3": () => this.editor.commands.toggleHeading({ level: 3 }),
     };
   },
 });
@@ -152,6 +168,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           codeBlock: { HTMLAttributes: { spellcheck: "false" } },
         }),
         FleetingBold,
+        FleetingFormattingShortcuts,
         TaskList,
         TaskItem.configure({ nested: true }),
         Link.configure({
@@ -182,46 +199,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           class: "min-h-full focus:outline-none",
           spellcheck: "false",
         },
-        handleKeyDown(view, event) {
+        handleKeyDown(_view, event) {
           // Cmd/Ctrl + Enter submit (Quick Capture)
           if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && onSubmitRef.current) {
             event.preventDefault();
             onSubmitRef.current();
             return true;
           }
-
-          // Formatting shortcuts from Blueprint 2.5
-          const mod = event.metaKey || event.ctrlKey;
-          if (mod && event.shiftKey && event.key.toLowerCase() === "t") {
-            event.preventDefault();
-            editor?.chain().focus().toggleTaskList().run();
-            return true;
-          }
-          if (mod && event.altKey && event.key.toLowerCase() === "c") {
-            event.preventDefault();
-            editor?.chain().focus().toggleCodeBlock().run();
-            return true;
-          }
-          if (mod && !event.shiftKey && !event.altKey) {
-            if (event.key === "1") {
-              event.preventDefault();
-              editor?.chain().focus().toggleHeading({ level: 1 }).run();
-              return true;
-            }
-            if (event.key === "2") {
-              event.preventDefault();
-              editor?.chain().focus().toggleHeading({ level: 2 }).run();
-              return true;
-            }
-            if (event.key === "3") {
-              event.preventDefault();
-              editor?.chain().focus().toggleHeading({ level: 3 }).run();
-              return true;
-            }
-          }
-
-          // Keep view parameter referenced cleanly
-          void view;
           return false;
         },
         handlePaste(view, event) {
@@ -340,6 +324,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     useEffect(() => {
       if (!tagMenu.active || filteredTags.length === 0) return;
       const onKeyDown = (e: KeyboardEvent) => {
+        if (e.isComposing) return;
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setTagMenu((prev) => ({
@@ -360,6 +345,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           if (chosen) applyTagSuggestion(chosen.name);
         } else if (e.key === "Escape") {
           e.preventDefault();
+          e.stopPropagation();
           setTagMenu((prev) => ({ ...prev, active: false }));
         }
       };

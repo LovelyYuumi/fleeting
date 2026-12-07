@@ -19,7 +19,22 @@ export function PinnedNoteWindow({ noteId }: PinnedNoteWindowProps) {
   const [tags, setTags] = useState<TagCount[]>([]);
   const [opacity, setOpacity] = useState(100);
   const saveTimerRef = useRef<number | null>(null);
+  const pendingMdRef = useRef<string | null>(null);
   const localHashRef = useRef<string>("");
+
+  const flushPendingSave = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const md = pendingMdRef.current;
+    if (md === null) return;
+    pendingMdRef.current = null;
+    if (isTauriRuntime()) {
+      const updated = await api.updateNote(noteId, md);
+      localHashRef.current = updated.contentHash;
+    }
+  }, [noteId]);
 
   const fetchNote = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -28,6 +43,15 @@ export function PinnedNoteWindow({ noteId }: PinnedNoteWindowProps) {
         api.getNote(noteId),
         api.listTagsWithCounts(),
       ]);
+      // Skip overwriting active editor when user has unsaved edits or this is our own echo
+      if (pendingMdRef.current !== null || saveTimerRef.current !== null) {
+        setTags(tagList);
+        return;
+      }
+      if (loaded.contentHash === localHashRef.current) {
+        setTags(tagList);
+        return;
+      }
       setNote(loaded);
       localHashRef.current = loaded.contentHash;
       setTags(tagList);
@@ -65,17 +89,15 @@ export function PinnedNoteWindow({ noteId }: PinnedNoteWindowProps) {
 
   const handleChange = useCallback(
     (md: string) => {
+      pendingMdRef.current = md;
       setNote((prev) => (prev ? { ...prev, contentMd: md } : prev));
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
-        if (isTauriRuntime()) {
-          void api.updateNote(noteId, md).then((updated) => {
-            localHashRef.current = updated.contentHash;
-          });
-        }
+        saveTimerRef.current = null;
+        void flushPendingSave();
       }, 300);
     },
-    [noteId]
+    [flushPendingSave]
   );
 
   return (
@@ -121,7 +143,9 @@ export function PinnedNoteWindow({ noteId }: PinnedNoteWindowProps) {
             type="button"
             title={t("pin.openInMain")}
             aria-label={t("pin.openInMain")}
-            onClick={() => isTauriRuntime() && void api.openMainWindow(noteId)}
+            onClick={() =>
+              isTauriRuntime() && void flushPendingSave().then(() => api.openMainWindow(noteId))
+            }
             className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >
@@ -131,7 +155,9 @@ export function PinnedNoteWindow({ noteId }: PinnedNoteWindowProps) {
             type="button"
             title={t("pin.close")}
             aria-label={t("pin.close")}
-            onClick={() => isTauriRuntime() && void api.closePinnedNote(noteId)}
+            onClick={() =>
+              isTauriRuntime() && void flushPendingSave().then(() => api.closePinnedNote(noteId))
+            }
             className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >

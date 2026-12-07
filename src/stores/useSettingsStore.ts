@@ -78,15 +78,24 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   patchSettings: async (partial) => {
-    const merged: AppSettings = { ...get().settings, ...partial };
+    const prev = get().settings;
+    const merged: AppSettings = { ...prev, ...partial };
     applyThemeToDocument(merged.theme);
     applyFontSizeToDocument(merged.fontSize);
     set({ settings: merged });
 
     if (isTauriRuntime()) {
-      const saved = await api.updateSettings(merged);
-      set({ settings: saved });
-      return saved;
+      try {
+        const saved = await api.updateSettings(merged);
+        set({ settings: saved });
+        return saved;
+      } catch (err) {
+        // Rollback UI state if backend rejected settings (e.g. conflicting shortcut)
+        applyThemeToDocument(prev.theme);
+        applyFontSizeToDocument(prev.fontSize);
+        set({ settings: prev });
+        throw err;
+      }
     }
     return merged;
   },

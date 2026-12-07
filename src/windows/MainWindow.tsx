@@ -20,6 +20,7 @@ import { NoteList } from "@/components/note-list/NoteList";
 import { InspectorPanel } from "@/components/inspector/InspectorPanel";
 import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/editor/MarkdownEditor";
 import { CommandPalette, type CommandActions } from "@/components/command-palette/CommandPalette";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { SettingsModal } from "@/components/settings/SettingsModal";
 import { ShortcutsModal } from "@/components/shortcuts/ShortcutsModal";
 import { api, isTauriRuntime } from "@/lib/tauri";
@@ -55,7 +56,9 @@ export function MainWindow() {
     savingState,
     toastMessage,
     refreshAll,
+    refreshSummariesOnly,
     selectNote,
+    selectNoteAndReveal,
     setView,
     setTagFilter,
     setSortBy,
@@ -82,6 +85,11 @@ export function MainWindow() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<
+    | { kind: "emptyTrash" }
+    | { kind: "permanentDelete"; noteId: string; title: string }
+    | null
+  >(null);
   const [leftWidth, setLeftWidth] = useState(216);
   const [listWidth, setListWidth] = useState(280);
   const [draggingPane, setDraggingPane] = useState<"left" | "list" | null>(null);
@@ -115,21 +123,47 @@ export function MainWindow() {
   const editorRef = useRef<MarkdownEditorHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const pendingEditRef = useRef<{ noteId: string; contentMd: string } | null>(null);
+  const selfSavedNoteIdRef = useRef<{ noteId: string; ts: number } | null>(null);
+
+  const flushPendingSave = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingEditRef.current;
+    if (!pending) return;
+    pendingEditRef.current = null;
+    selfSavedNoteIdRef.current = { noteId: pending.noteId, ts: Date.now() };
+    await saveActiveNoteContent(pending.noteId, pending.contentMd);
+  }, [saveActiveNoteContent]);
 
   // Initial load
   useEffect(() => {
     void loadSettings().then(() => refreshAll(false));
   }, [loadSettings, refreshAll]);
 
-  // Cross-window live event sync
+  // Cross-window live event sync (avoids clobbering active editor during own autosaves)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let unlistenNotes: (() => void) | undefined;
     let unlistenSettings: (() => void) | undefined;
     let unlistenSelect: (() => void) | undefined;
 
-    void api.onNotesChanged(() => {
-      void refreshAll(true);
+    void api.onNotesChanged((ev) => {
+      const pending = pendingEditRef.current;
+      const lastSelf = selfSavedNoteIdRef.current;
+      const isSelfUpdate =
+        ev.kind === "updated" &&
+        ev.noteId !== null &&
+        ((pending && pending.noteId === ev.noteId) ||
+          (lastSelf && lastSelf.noteId === ev.noteId && Date.now() - lastSelf.ts < 1200));
+
+      if (isSelfUpdate) {
+        void refreshSummariesOnly();
+      } else {
+        void refreshAll(true);
+      }
     }).then((fn) => {
       unlistenNotes = fn;
     });
@@ -139,7 +173,7 @@ export function MainWindow() {
     });
 
     void api.onSelectNote((noteId) => {
-      void selectNote(noteId);
+      void flushPendingSave().then(() => selectNoteAndReveal(noteId));
     }).then((fn) => {
       unlistenSelect = fn;
     });
@@ -149,24 +183,39 @@ export function MainWindow() {
       unlistenSettings?.();
       unlistenSelect?.();
     };
-  }, [refreshAll, applyExternalSettings, selectNote]);
+  }, [refreshAll, refreshSummariesOnly, applyExternalSettings, selectNoteAndReveal, flushPendingSave]);
 
   // Debounced autosave
   const handleEditorChange = useCallback(
     (md: string) => {
       if (!activeNote || activeNote.deletedAt !== null) return;
       const targetId = activeNote.id;
+      pendingEditRef.current = { noteId: targetId, contentMd: md };
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
-        void saveActiveNoteContent(targetId, md);
+        saveTimerRef.current = null;
+        const pending = pendingEditRef.current;
+        if (!pending || pending.noteId !== targetId) return;
+        pendingEditRef.current = null;
+        selfSavedNoteIdRef.current = { noteId: targetId, ts: Date.now() };
+        void saveActiveNoteContent(targetId, pending.contentMd);
       }, 320);
     },
     [activeNote, saveActiveNoteContent]
   );
 
+  const handleSelectNote = useCallback(
+    async (noteId: string) => {
+      await flushPendingSave();
+      await selectNote(noteId);
+    },
+    [flushPendingSave, selectNote]
+  );
+
   const handleExportSingle = useCallback(
     async (noteId: string) => {
       if (!isTauriRuntime()) return;
+      await flushPendingSave();
       const target =
         activeNote?.id === noteId ? activeNote : await api.getNote(noteId);
       const safeName = (target.title || "note").replace(/[/\\:*?"<>|]/g, "-");
@@ -180,11 +229,12 @@ export function MainWindow() {
         })
       );
     },
-    [activeNote, showToast, t]
+    [activeNote, flushPendingSave, showToast, t]
   );
 
   const handleExportAllZip = useCallback(async () => {
     if (!isTauriRuntime()) return;
+    await flushPendingSave();
     const dest = await api.pickSaveZipPath();
     if (!dest) return;
     const res = await api.exportAllMarkdownZip(dest);
@@ -194,18 +244,39 @@ export function MainWindow() {
         assets: res.attachmentCount,
       })
     );
-  }, [showToast, t]);
+  }, [flushPendingSave, showToast, t]);
 
   const handleCreateNote = useCallback(async () => {
+    await flushPendingSave();
     await createNewNote("");
     setTimeout(() => editorRef.current?.focus("start"), 40);
-  }, [createNewNote]);
+  }, [flushPendingSave, createNewNote]);
 
-  const handleEmptyTrash = useCallback(async () => {
-    if (window.confirm(t("list.confirmEmptyTrash"))) {
+  const handleRequestEmptyTrash = useCallback(() => {
+    setConfirmState({ kind: "emptyTrash" });
+  }, []);
+
+  const handleRequestPermanentDelete = useCallback(
+    (noteId: string) => {
+      const found =
+        notes.find((n) => n.id === noteId)?.title ||
+        (activeNote?.id === noteId ? activeNote.title : "") ||
+        t("list.untitled");
+      setConfirmState({ kind: "permanentDelete", noteId, title: found });
+    },
+    [notes, activeNote, t]
+  );
+
+  const handleConfirmDestructive = useCallback(async () => {
+    const state = confirmState;
+    if (!state) return;
+    setConfirmState(null);
+    if (state.kind === "emptyTrash") {
       await emptyTrash();
+    } else {
+      await permanentDelete(state.noteId);
     }
-  }, [emptyTrash, t]);
+  }, [confirmState, emptyTrash, permanentDelete]);
 
   const handleRestoreRevision = useCallback(
     async (revisionId: number) => {
@@ -306,7 +377,9 @@ export function MainWindow() {
       // Pin to Desktop: Opt+Cmd+P / Ctrl+Alt+P
       if (mod && e.altKey && !e.shiftKey && key === "p" && activeNote && !activeNote.deletedAt) {
         e.preventDefault();
-        if (isTauriRuntime()) void api.openPinnedNote(activeNote.id);
+        if (isTauriRuntime()) {
+          void flushPendingSave().then(() => api.openPinnedNote(activeNote.id));
+        }
         return;
       }
 
@@ -337,12 +410,12 @@ export function MainWindow() {
       // Adjacent note navigation: Alt + Up / Down
       if (e.altKey && !mod && !e.shiftKey && e.key === "ArrowUp") {
         e.preventDefault();
-        void selectAdjacentNote(-1);
+        void flushPendingSave().then(() => selectAdjacentNote(-1));
         return;
       }
       if (e.altKey && !mod && !e.shiftKey && e.key === "ArrowDown") {
         e.preventDefault();
-        void selectAdjacentNote(1);
+        void flushPendingSave().then(() => selectAdjacentNote(1));
         return;
       }
     };
@@ -351,6 +424,7 @@ export function MainWindow() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     activeNote,
+    flushPendingSave,
     handleCreateNote,
     handleExportSingle,
     selectAdjacentNote,
@@ -545,8 +619,8 @@ export function MainWindow() {
               activeView={view}
               selectedTag={selectedTag}
               language={language}
-              onSelectView={(v) => void setView(v)}
-              onSelectTag={(tg) => void setTagFilter(tg)}
+              onSelectView={(v) => void flushPendingSave().then(() => setView(v))}
+              onSelectTag={(tg) => void flushPendingSave().then(() => setTagFilter(tg))}
               onRenameTag={(oldN, newN) => void renameTag(oldN, newN)}
               onToggleTheme={commandActions.toggleTheme}
               onOpenSettings={() => setSettingsOpen(true)}
@@ -575,17 +649,19 @@ export function MainWindow() {
               sortBy={sortBy}
               searchQuery={searchQuery}
               language={language}
-              onSelectNote={(id) => void selectNote(id)}
-              onSelectTag={(tg) => void setTagFilter(tg)}
+              onSelectNote={(id) => void handleSelectNote(id)}
+              onSelectTag={(tg) => void flushPendingSave().then(() => setTagFilter(tg))}
               onChangeSort={(s) => void setSortBy(s)}
               onChangeSearch={(q) => void setSearchQuery(q)}
               onTogglePin={(id) => void togglePin(id)}
-              onPinToDesktop={(id) => isTauriRuntime() && void api.openPinnedNote(id)}
+              onPinToDesktop={(id) =>
+                isTauriRuntime() && void flushPendingSave().then(() => api.openPinnedNote(id))
+              }
               onExportNote={(id) => void handleExportSingle(id)}
-              onSoftDelete={(id) => void softDelete(id)}
+              onSoftDelete={(id) => void flushPendingSave().then(() => softDelete(id))}
               onRestore={(id) => void restoreNote(id)}
-              onPermanentDelete={(id) => void permanentDelete(id)}
-              onEmptyTrash={() => void handleEmptyTrash()}
+              onPermanentDelete={handleRequestPermanentDelete}
+              onEmptyTrash={handleRequestEmptyTrash}
             />
             <div
               className="pane-resizer"
@@ -625,7 +701,7 @@ export function MainWindow() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void permanentDelete(activeNote.id)}
+                      onClick={() => handleRequestPermanentDelete(activeNote.id)}
                       className="rounded-md px-2 py-1 text-[12px] font-medium hover:underline"
                     >
                       {t("list.deletePermanently")}
@@ -668,7 +744,10 @@ export function MainWindow() {
                     </HeaderBtn>
                     <HeaderBtn
                       title={`${t("list.pinToDesktop")} (${formatAccelerator("Alt+CmdOrCtrl+P")})`}
-                      onClick={() => isTauriRuntime() && void api.openPinnedNote(activeNote.id)}
+                      onClick={() =>
+                        isTauriRuntime() &&
+                        void flushPendingSave().then(() => api.openPinnedNote(activeNote.id))
+                      }
                     >
                       <ExternalLink size={14} />
                     </HeaderBtn>
@@ -681,7 +760,7 @@ export function MainWindow() {
                     <HeaderBtn
                       title={t("list.moveToTrash")}
                       danger
-                      onClick={() => void softDelete(activeNote.id)}
+                      onClick={() => void flushPendingSave().then(() => softDelete(activeNote.id))}
                     >
                       <Trash2 size={14} />
                     </HeaderBtn>
@@ -774,8 +853,33 @@ export function MainWindow() {
         open={paletteOpen}
         language={language}
         onClose={() => setPaletteOpen(false)}
-        onSelectNote={(id) => void selectNote(id)}
+        onSelectNote={(id) => void flushPendingSave().then(() => selectNoteAndReveal(id))}
         actions={commandActions}
+      />
+
+      <ConfirmDialog
+        open={confirmState !== null}
+        destructive
+        title={
+          confirmState?.kind === "emptyTrash"
+            ? t("list.confirmEmptyTrashTitle")
+            : t("list.confirmPermanentDeleteTitle")
+        }
+        message={
+          confirmState?.kind === "emptyTrash"
+            ? t("list.confirmEmptyTrash")
+            : confirmState?.kind === "permanentDelete"
+              ? t("list.confirmPermanentDelete", { title: confirmState.title })
+              : ""
+        }
+        confirmLabel={
+          confirmState?.kind === "emptyTrash"
+            ? t("list.emptyTrashBtn")
+            : t("list.deletePermanently")
+        }
+        cancelLabel={t("common.cancel")}
+        onConfirm={() => void handleConfirmDestructive()}
+        onCancel={() => setConfirmState(null)}
       />
 
       <SettingsModal

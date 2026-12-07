@@ -18,6 +18,7 @@ export function QuickCaptureWindow() {
   const [tags, setTags] = useState<TagCount[]>([]);
   const [savedFlash, setSavedFlash] = useState(false);
   const draftTimerRef = useRef<number | null>(null);
+  const isSavingRef = useRef(false);
 
   const loadTagsAndDraft = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -73,25 +74,33 @@ export function QuickCaptureWindow() {
   }, []);
 
   const handleSaveAndClose = useCallback(async () => {
+    if (isSavingRef.current) return;
     const trimmed = content.trim();
     if (!trimmed) {
       if (isTauriRuntime()) await api.hideQuickCapture();
       return;
     }
-    if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
-    if (isTauriRuntime()) {
-      await api.createNote(content);
-      await api.saveDraft("");
-    }
-    setContent("");
-    setDocKey((prev) => `quick-${Date.now()}-${prev.length}`);
-    setSavedFlash(true);
-    window.setTimeout(async () => {
-      setSavedFlash(false);
+    isSavingRef.current = true;
+    try {
+      if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
       if (isTauriRuntime()) {
-        await api.hideQuickCapture();
+        await api.createNote(content);
+        await api.saveDraft("");
       }
-    }, 220);
+      setContent("");
+      setDocKey((prev) => `quick-${Date.now()}-${prev.length}`);
+      setSavedFlash(true);
+      window.setTimeout(async () => {
+        setSavedFlash(false);
+        isSavingRef.current = false;
+        if (isTauriRuntime()) {
+          await api.hideQuickCapture();
+        }
+      }, 220);
+    } catch (err) {
+      isSavingRef.current = false;
+      console.error("Failed to save quick capture:", err);
+    }
   }, [content]);
 
   const handleClearDraft = async () => {
@@ -103,9 +112,10 @@ export function QuickCaptureWindow() {
     editorRef.current?.focus("start");
   };
 
-  // Esc hides quick capture while preserving draft
+  // Esc hides quick capture while preserving draft (respects IME & tag autocomplete Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented) return;
       if (e.key === "Escape") {
         e.preventDefault();
         if (isTauriRuntime()) {

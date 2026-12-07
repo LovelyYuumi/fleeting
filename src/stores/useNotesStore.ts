@@ -27,7 +27,9 @@ interface NotesState {
   toastMessage: string | null;
 
   refreshAll: (preserveSelection?: boolean) => Promise<void>;
+  refreshSummariesOnly: () => Promise<void>;
   selectNote: (noteId: string | null) => Promise<void>;
+  selectNoteAndReveal: (noteId: string) => Promise<void>;
   setView: (view: SmartView) => Promise<void>;
   setTagFilter: (tag: string | null) => Promise<void>;
   setSortBy: (sortBy: SortBy) => Promise<void>;
@@ -125,6 +127,26 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     }
   },
 
+  refreshSummariesOnly: async () => {
+    if (!isTauriRuntime()) return;
+    const { view, selectedTag, sortBy, searchQuery } = get();
+    try {
+      const [notes, counts, tags] = await Promise.all([
+        api.listNotes({
+          view,
+          tag: selectedTag,
+          sortBy,
+          query: searchQuery.trim() || undefined,
+        }),
+        api.getSidebarCounts(),
+        api.listTagsWithCounts(),
+      ]);
+      set({ notes, counts, tags });
+    } catch (err) {
+      console.error("Failed to refresh summaries:", err);
+    }
+  },
+
   selectNote: async (noteId) => {
     if (!noteId) {
       set({ selectedNoteId: null, activeNote: null, revisions: [] });
@@ -139,6 +161,17 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     } catch (err) {
       console.error("Failed to load note:", err);
     }
+  },
+
+  selectNoteAndReveal: async (noteId) => {
+    if (!isTauriRuntime()) return;
+    const { notes, view, selectedTag, searchQuery } = get();
+    const inCurrentList = notes.some((n) => n.id === noteId);
+    if (!inCurrentList && (view !== "all" || selectedTag !== null || searchQuery.trim() !== "")) {
+      set({ view: "all", selectedTag: null, searchQuery: "" });
+      await get().refreshSummariesOnly();
+    }
+    await get().selectNote(noteId);
   },
 
   setView: async (view) => {

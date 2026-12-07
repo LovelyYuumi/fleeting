@@ -208,11 +208,19 @@ pub fn update_settings(
     if prev.quick_capture_shortcut != settings.quick_capture_shortcut
         || prev.main_window_shortcut != settings.main_window_shortcut
     {
-        windows::register_global_shortcuts(
+        if let Err(err) = windows::register_global_shortcuts(
             &app,
             &settings.quick_capture_shortcut,
             &settings.main_window_shortcut,
-        )?;
+        ) {
+            // Rollback to previously active global shortcuts so hotkeys are never left unregistered
+            let _ = windows::register_global_shortcuts(
+                &app,
+                &prev.quick_capture_shortcut,
+                &prev.main_window_shortcut,
+            );
+            return Err(err);
+        }
     }
 
     if prev.autostart != settings.autostart {

@@ -38,6 +38,18 @@ export function SettingsModal({
     onClose();
   });
 
+  // Prevent native <dialog> Esc cancel from closing Settings while recording a shortcut
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || !recordingField) return;
+    const onCancel = (e: Event) => {
+      e.preventDefault();
+      setRecordingField(null);
+    };
+    dialog.addEventListener("cancel", onCancel);
+    return () => dialog.removeEventListener("cancel", onCancel);
+  }, [recordingField]);
+
   // Global shortcut recorder listener
   useEffect(() => {
     if (!recordingField) return;
