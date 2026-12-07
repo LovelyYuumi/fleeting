@@ -6,46 +6,41 @@ $Silent = $env:FLEETING_SILENT -eq "1"
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+# Resolve latest release tag via GitHub redirect (avoids unauthenticated API rate limits)
 if ($Version -eq "latest") {
-    $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+    Write-Host "[Fleeting] Resolving latest release..." -ForegroundColor Cyan
+    $Req = [System.Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+    $Req.Method = "HEAD"
+    $Req.AllowAutoRedirect = $true
+    $Req.UserAgent = "Fleeting-Installer"
+    $Resp = $Req.GetResponse()
+    $FinalUrl = $Resp.ResponseUri.AbsoluteUri
+    $Resp.Close()
+    $Tag = ($FinalUrl.TrimEnd("/") -split "/")[-1]
+    if (-not $Tag -or $Tag -eq "latest" -or $Tag -eq "releases") {
+        throw "No published release found for $Repo."
+    }
 } else {
-    if (-not $Version.StartsWith("v")) { $Version = "v$Version" }
-    $ApiUrl = "https://api.github.com/repos/$Repo/releases/tags/$Version"
+    $Tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
 }
 
-Write-Host "[Fleeting] Fetching release metadata ($Version)..." -ForegroundColor Cyan
-$Headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "Fleeting-Installer" }
-$Release = Invoke-RestMethod -Uri $ApiUrl -Headers $Headers
-$Tag = $Release.tag_name
-
-# Prefer NSIS setup .exe, fallback to .msi
-$Asset = $Release.assets | Where-Object { $_.name -match "-setup\.exe$" } | Select-Object -First 1
-if (-not $Asset) {
-    $Asset = $Release.assets | Where-Object { $_.name -match "\.msi$" } | Select-Object -First 1
-}
-if (-not $Asset) {
-    throw "No Windows installer (.exe or .msi) found in release $Tag."
-}
+$VerNum = $Tag.TrimStart("v")
+$AssetName = "Fleeting_${VerNum}_x64-setup.exe"
+$DownloadUrl = "https://github.com/$Repo/releases/download/$Tag/$AssetName"
 
 $TempDir = Join-Path $env:TEMP ("fleeting-install-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
-$InstallerPath = Join-Path $TempDir $Asset.name
+$InstallerPath = Join-Path $TempDir $AssetName
 
 try {
-    Write-Host "[Fleeting] Downloading $($Asset.name) ($Tag)..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri $Asset.browser_download_url -OutFile $InstallerPath -UseBasicParsing
+    Write-Host "[Fleeting] Downloading $AssetName ($Tag)..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri $DownloadUrl -OutFile $InstallerPath -UseBasicParsing
 
     Write-Host "[Fleeting] Running installer..." -ForegroundColor Cyan
-    if ($Asset.name.EndsWith(".exe")) {
-        $Args = if ($Silent) { @("/S") } else { @() }
-        if ($Args.Count -gt 0) {
-            Start-Process -FilePath $InstallerPath -ArgumentList $Args -Wait
-        } else {
-            Start-Process -FilePath $InstallerPath -Wait
-        }
+    if ($Silent) {
+        Start-Process -FilePath $InstallerPath -ArgumentList @("/S") -Wait
     } else {
-        $MsiArgs = if ($Silent) { "/i `"$InstallerPath`" /qn" } else { "/i `"$InstallerPath`"" }
-        Start-Process -FilePath "msiexec.exe" -ArgumentList $MsiArgs -Wait
+        Start-Process -FilePath $InstallerPath -Wait
     }
 
     Write-Host ""

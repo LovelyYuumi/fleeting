@@ -20,33 +20,22 @@ case "$ARCH" in
   *)      err "Unsupported macOS architecture: $ARCH" ;;
 esac
 
+# Resolve latest release tag via GitHub redirect (avoids GitHub API 60 req/hr IP rate limits)
 if [[ "$VERSION" == "latest" ]]; then
-  API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+  info "Resolving latest Fleeting release..."
+  EFFECTIVE_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")" \
+    || err "Failed to resolve latest release from GitHub."
+  TAG_NAME="${EFFECTIVE_URL##*/}"
+  if [[ -z "$TAG_NAME" || "$TAG_NAME" == "latest" || "$TAG_NAME" == "releases" ]]; then
+    err "No published release found yet for ${REPO}."
+  fi
 else
-  [[ "$VERSION" == v* ]] || VERSION="v${VERSION}"
-  API_URL="https://api.github.com/repos/${REPO}/releases/tags/${VERSION}"
+  [[ "$VERSION" == v* ]] && TAG_NAME="$VERSION" || TAG_NAME="v${VERSION}"
 fi
 
-info "Fetching release metadata (${VERSION}) for macOS ${TARGET_ARCH}..."
-RELEASE_JSON="$(curl -fsSL -H "Accept: application/vnd.github+json" "$API_URL")" \
-  || err "Failed to fetch release from ${API_URL}. Ensure the release is published."
-
-DOWNLOAD_URL="$(printf '%s' "$RELEASE_JSON" | python3 -c "
-import json, sys
-data = json.load(sys.stdin)
-arch = '${TARGET_ARCH}'
-assets = data.get('assets', [])
-dmg = next((a['browser_download_url'] for a in assets if a['name'].endswith('.dmg') and arch in a['name']), None)
-if not dmg:
-    dmg = next((a['browser_download_url'] for a in assets if a['name'].endswith('.dmg') and 'universal' in a['name']), None)
-print(dmg or '')
-")"
-
-TAG_NAME="$(printf '%s' "$RELEASE_JSON" | python3 -c "import json, sys; print(json.load(sys.stdin).get('tag_name', ''))")"
-
-if [[ -z "$DOWNLOAD_URL" ]]; then
-  err "No macOS (${TARGET_ARCH}) .dmg installer found in release ${TAG_NAME:-$VERSION}."
-fi
+VER_NUM="${TAG_NAME#v}"
+DMG_NAME="Fleeting_${VER_NUM}_${TARGET_ARCH}.dmg"
+DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG_NAME}/${DMG_NAME}"
 
 TMP_DIR="$(mktemp -d)"
 MOUNT_DIR="${TMP_DIR}/mount"
@@ -60,9 +49,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-DMG_PATH="${TMP_DIR}/Fleeting.dmg"
-info "Downloading Fleeting ${TAG_NAME}..."
-curl -fL --progress-bar "$DOWNLOAD_URL" -o "$DMG_PATH"
+DMG_PATH="${TMP_DIR}/${DMG_NAME}"
+info "Downloading ${DMG_NAME} (${TAG_NAME})..."
+curl -fL --progress-bar "$DOWNLOAD_URL" -o "$DMG_PATH" \
+  || err "Download failed: ${DOWNLOAD_URL}"
 
 info "Mounting disk image..."
 hdiutil attach "$DMG_PATH" -nobrowse -quiet -mountpoint "$MOUNT_DIR"
