@@ -118,4 +118,5 @@ export interface ImportResult {
 export interface NotesChangedEvent {
   kind: string;
   noteId: string | null;
+  sourceWindow: string | null;
 }

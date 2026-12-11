@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api, isTauriRuntime } from "@/lib/tauri";
+import { createNoteSave, readNoteOrMissing, type NoteSave } from "@/lib/noteSave";
 import type {
   Note,
   NoteRevision,
@@ -11,298 +12,259 @@ import type {
 } from "@/types";
 
 interface NotesState {
+  editor: NoteSave;
   notes: NoteSummary[];
   selectedNoteId: string | null;
   activeNote: Note | null;
   revisions: NoteRevision[];
   counts: SidebarCounts;
   tags: TagCount[];
-
   view: SmartView;
   selectedTag: string | null;
   sortBy: SortBy;
   searchQuery: string;
-  loading: boolean;
-  savingState: "idle" | "saving" | "saved";
   toastMessage: string | null;
 
-  refreshAll: (preserveSelection?: boolean) => Promise<void>;
+  refreshAll: () => Promise<void>;
   refreshSummariesOnly: () => Promise<void>;
-  selectNote: (noteId: string | null) => Promise<void>;
-  selectNoteAndReveal: (noteId: string) => Promise<void>;
+  selectNote: (noteId: string) => Promise<boolean>;
+  selectNoteAndReveal: (noteId: string) => Promise<boolean>;
   setView: (view: SmartView) => Promise<void>;
   setTagFilter: (tag: string | null) => Promise<void>;
   setSortBy: (sortBy: SortBy) => Promise<void>;
   setSearchQuery: (query: string) => Promise<void>;
   createNewNote: (initialMd?: string) => Promise<Note | null>;
-  saveActiveNoteContent: (noteId: string, contentMd: string) => Promise<void>;
   togglePin: (noteId: string) => Promise<void>;
   softDelete: (noteId: string) => Promise<void>;
   restoreNote: (noteId: string) => Promise<void>;
   permanentDelete: (noteId: string) => Promise<void>;
   emptyTrash: () => Promise<void>;
   renameTag: (oldName: string, newName: string) => Promise<void>;
-  loadRevisions: (noteId: string) => Promise<void>;
-  restoreRevision: (noteId: string, revisionId: number) => Promise<void>;
-  selectAdjacentNote: (delta: -1 | 1) => Promise<void>;
+  restoreRevision: (noteId: string, revisionId: number) => Promise<boolean>;
+  selectAdjacentNote: (delta: -1 | 1) => Promise<boolean>;
   showToast: (msg: string) => void;
 }
 
-let toastTimer: number | null = null;
+type Filters = Pick<NotesState, "view" | "selectedTag" | "sortBy" | "searchQuery">;
 
-export const useNotesStore = create<NotesState>((set, get) => ({
-  notes: [],
-  selectedNoteId: null,
-  activeNote: null,
-  revisions: [],
-  counts: { all: 0, pinned: 0, todos: 0, trash: 0 },
-  tags: [],
+export function createNotesStore() {
+  return create<NotesState>((set, get) => {
+    let toastTimer: ReturnType<typeof setTimeout> | undefined;
+    let navigationId = 0;
+    let navigating = false;
+    let intendedNoteId: string | null = null;
+    let summariesId = 0;
+    let refreshId = 0;
+    let revisionsId = 0;
 
-  view: "all",
-  selectedTag: null,
-  sortBy: "updated",
-  searchQuery: "",
-  loading: false,
-  savingState: "idle",
-  toastMessage: null,
+    const editor = createNoteSave({
+      update: api.updateNote,
+      create: api.createNote,
+      read: api.getNote,
+      onWrite: () => {
+        // Catch edits from another window that arrived during our IPC write.
+        void refresh(true);
+      },
+    });
 
-  showToast: (msg: string) => {
-    if (toastTimer !== null) window.clearTimeout(toastTimer);
-    set({ toastMessage: msg });
-    toastTimer = window.setTimeout(() => {
-      set({ toastMessage: null });
-      toastTimer = null;
-    }, 2800);
-  },
+    editor.subscribe(() => {
+      const { note } = editor.getSnapshot();
+      const previous = get().activeNote;
+      if (previous === note) return;
+      const changedNote = previous?.id !== note?.id;
+      set({ activeNote: note, selectedNoteId: note?.id ?? null, ...(changedNote && { revisions: [] }) });
+      if (note && (changedNote || previous?.contentHash !== note.contentHash)) {
+        void loadRevisions(note.id);
+      }
+    });
 
-  refreshAll: async (preserveSelection = true) => {
-    if (!isTauriRuntime()) return;
-    const { view, selectedTag, sortBy, searchQuery, selectedNoteId } = get();
-    set({ loading: true });
-    try {
+    async function loadRevisions(noteId: string) {
+      const request = ++revisionsId;
+      try {
+        const revisions = await api.listNoteRevisions(noteId);
+        if (request === revisionsId && get().selectedNoteId === noteId) set({ revisions });
+      } catch (err) {
+        console.error("Failed to load revisions:", err);
+      }
+    }
+
+    async function readSummaries(filters: Filters) {
       const [notes, counts, tags] = await Promise.all([
         api.listNotes({
-          view,
-          tag: selectedTag,
-          sortBy,
-          query: searchQuery.trim() || undefined,
+          view: filters.view,
+          tag: filters.selectedTag,
+          sortBy: filters.sortBy,
+          query: filters.searchQuery.trim() || undefined,
         }),
         api.getSidebarCounts(),
         api.listTagsWithCounts(),
       ]);
+      return { notes, counts, tags };
+    }
 
-      let nextSelected = preserveSelection ? selectedNoteId : null;
-      if (nextSelected && !notes.some((n) => n.id === nextSelected)) {
-        nextSelected = notes[0]?.id ?? null;
-      } else if (!nextSelected && notes.length > 0) {
-        nextSelected = notes[0].id;
+    async function refreshSummaries() {
+      const request = ++summariesId;
+      const summaries = await readSummaries(get());
+      if (request === summariesId) set(summaries);
+      return summaries.notes;
+    }
+
+    async function refresh(keepActive = false) {
+      if (!isTauriRuntime()) return;
+      const request = ++refreshId;
+      const intent = navigationId;
+      const checkpoint = navigating ? null : editor.cleanCheckpoint();
+      const current = editor.getSnapshot().note;
+      const isCurrent = () => request === refreshId && intent === navigationId &&
+        checkpoint !== null && editor.cleanCheckpoint() === checkpoint;
+      try {
+        const notes = await refreshSummaries();
+        if (!isCurrent()) return;
+        const id = current && (keepActive || notes.some((note) => note.id === current.id))
+          ? current.id : notes[0]?.id;
+        let note = id ? await readNoteOrMissing(api.getNote, id) : null;
+        if (!isCurrent()) return;
+        const movedToOtherView = current && note?.id === current.id &&
+          note.deletedAt !== current.deletedAt && (note.deletedAt !== null) !== (get().view === "trash");
+        if ((!note || movedToOtherView) && id === current?.id) {
+          const fallback = notes.find((item) => item.id !== id);
+          note = fallback ? await readNoteOrMissing(api.getNote, fallback.id) : null;
+        }
+        if (isCurrent()) editor.replace(note, checkpoint);
+      } catch (err) {
+        console.error("Failed to refresh notes:", err);
       }
+    }
 
-      let activeNote: Note | null = null;
-      if (nextSelected) {
-        try {
-          activeNote = await api.getNote(nextSelected);
-        } catch {
-          activeNote = null;
+    async function navigate<T>(target: string | null, action: (valid: () => boolean, checkpoint: number) => Promise<T>) {
+      if (!isTauriRuntime()) return;
+      const intent = ++navigationId;
+      intendedNoteId = target;
+      navigating = true;
+      try {
+        if (!(await editor.flush()) || intent !== navigationId) return;
+        const checkpoint = editor.cleanCheckpoint();
+        if (checkpoint === null) return;
+        return await action(() => intent === navigationId && editor.cleanCheckpoint() === checkpoint, checkpoint);
+      } finally {
+        if (intent === navigationId) {
+          navigating = false;
+          intendedNoteId = null;
         }
       }
+    }
 
-      set({
-        notes,
-        counts,
-        tags,
-        selectedNoteId: activeNote?.id ?? null,
-        activeNote,
-        loading: false,
+    async function select(noteId: string, reveal = false) {
+      return (await navigate(noteId, async (valid, checkpoint) => {
+        const note = await readNoteOrMissing(api.getNote, noteId);
+        if (!valid() || !note) return false;
+        const { notes, view, selectedTag, searchQuery } = get();
+        if (reveal && !notes.some((item) => item.id === noteId)) {
+          if (view !== (note.deletedAt === null ? "all" : "trash") || selectedTag || searchQuery) {
+            set({ view: note.deletedAt === null ? "all" : "trash", selectedTag: null, searchQuery: "" });
+            void get().refreshSummariesOnly();
+          }
+        }
+        return editor.replace(note, checkpoint);
+      })) ?? false;
+    }
+
+    async function browse(changes: Partial<Filters>) {
+      await navigate(null, async (valid, checkpoint) => {
+        const filters = { ...get(), ...changes };
+        const summaries = await readSummaries(filters);
+        if (!valid()) return;
+        const first = summaries.notes[0];
+        const note = first ? await readNoteOrMissing(api.getNote, first.id) : null;
+        if (!valid()) return;
+        summariesId++;
+        set({ ...changes, ...summaries });
+        editor.replace(note, checkpoint);
+        if (get().sortBy !== filters.sortBy) void get().refreshSummariesOnly();
       });
-
-      if (activeNote) {
-        void get().loadRevisions(activeNote.id);
-      } else {
-        set({ revisions: [] });
-      }
-    } catch (err) {
-      console.error("Failed to refresh notes:", err);
-      set({ loading: false });
     }
-  },
 
-  refreshSummariesOnly: async () => {
-    if (!isTauriRuntime()) return;
-    const { view, selectedTag, sortBy, searchQuery } = get();
-    try {
-      const [notes, counts, tags] = await Promise.all([
-        api.listNotes({
-          view,
-          tag: selectedTag,
-          sortBy,
-          query: searchQuery.trim() || undefined,
-        }),
-        api.getSidebarCounts(),
-        api.listTagsWithCounts(),
-      ]);
-      set({ notes, counts, tags });
-    } catch (err) {
-      console.error("Failed to refresh summaries:", err);
+    async function mutate(action: () => Promise<unknown>, keepActive = false) {
+      if (!isTauriRuntime()) return;
+      await editor.runAfterSave(async () => {
+        await action();
+        await refresh(keepActive);
+      });
     }
-  },
 
-  selectNote: async (noteId) => {
-    if (!noteId) {
-      set({ selectedNoteId: null, activeNote: null, revisions: [] });
-      return;
-    }
-    set({ selectedNoteId: noteId });
-    if (!isTauriRuntime()) return;
-    try {
-      const note = await api.getNote(noteId);
-      set({ activeNote: note, selectedNoteId: note.id });
-      void get().loadRevisions(note.id);
-    } catch (err) {
-      console.error("Failed to load note:", err);
-    }
-  },
+    return {
+      editor,
+      notes: [],
+      selectedNoteId: null,
+      activeNote: null,
+      revisions: [],
+      counts: { all: 0, pinned: 0, todos: 0, trash: 0 },
+      tags: [],
+      view: "all",
+      selectedTag: null,
+      sortBy: "updated",
+      searchQuery: "",
+      toastMessage: null,
 
-  selectNoteAndReveal: async (noteId) => {
-    if (!isTauriRuntime()) return;
-    const { notes, view, selectedTag, searchQuery } = get();
-    const inCurrentList = notes.some((n) => n.id === noteId);
-    if (!inCurrentList && (view !== "all" || selectedTag !== null || searchQuery.trim() !== "")) {
-      set({ view: "all", selectedTag: null, searchQuery: "" });
-      await get().refreshSummariesOnly();
-    }
-    await get().selectNote(noteId);
-  },
+      showToast: (msg) => {
+        clearTimeout(toastTimer);
+        set({ toastMessage: msg });
+        toastTimer = setTimeout(() => set({ toastMessage: null }), 2800);
+      },
+      refreshAll: () => refresh(true),
+      refreshSummariesOnly: async () => {
+        if (!isTauriRuntime()) return;
+        try {
+          await refreshSummaries();
+        } catch (err) {
+          console.error("Failed to refresh summaries:", err);
+        }
+      },
+      selectNote: (id) => select(id),
+      selectNoteAndReveal: (id) => select(id, true),
+      setView: (view) => browse({ view, selectedTag: null }),
+      setTagFilter: (selectedTag) => browse({ selectedTag, view: "all" }),
+      setSortBy: async (sortBy) => {
+        set({ sortBy });
+        await refresh(true);
+      },
+      setSearchQuery: async (searchQuery) => {
+        navigationId++;
+        navigating = false;
+        intendedNoteId = null;
+        set({ searchQuery });
+        // Search remains usable during a failed save, without replacing the dirty editor.
+        await refresh();
+      },
+      createNewNote: async (initialMd = "") => {
+        return (await navigate(null, async (valid, checkpoint) => {
+          const { selectedTag } = get();
+          const created = await api.createNote(initialMd || (selectedTag ? `\n\n#${selectedTag}` : ""));
+          if (!valid()) return null;
+          set({ view: "all", selectedTag: null, searchQuery: "" });
+          editor.replace(created, checkpoint);
+          void get().refreshSummariesOnly();
+          return created;
+        })) ?? null;
+      },
+      togglePin: (id) => mutate(() => api.togglePinNote(id), true),
+      softDelete: (id) => mutate(() => api.softDeleteNote(id)),
+      restoreNote: (id) => mutate(() => api.restoreNote(id)),
+      permanentDelete: (id) => mutate(() => api.permanentDeleteNote(id)),
+      emptyTrash: () => mutate(() => api.emptyTrash()),
+      renameTag: (oldName, newName) => mutate(async () => {
+        await api.renameTag(oldName, newName);
+        if (get().selectedTag === oldName) set({ selectedTag: newName });
+      }),
+      restoreRevision: (id, revisionId) => editor.restore(id, (hash) => api.restoreNoteRevision(id, revisionId, hash)),
+      selectAdjacentNote: async (delta) => {
+        const { notes, selectedNoteId } = get();
+        const index = notes.findIndex((note) => note.id === (intendedNoteId ?? selectedNoteId));
+        const target = notes[index === -1 ? 0 : Math.max(0, Math.min(notes.length - 1, index + delta))];
+        return target ? select(target.id) : false;
+      },
+    };
+  });
+}
 
-  setView: async (view) => {
-    set({ view, selectedTag: null });
-    await get().refreshAll(false);
-  },
-
-  setTagFilter: async (tag) => {
-    set({ selectedTag: tag, view: "all" });
-    await get().refreshAll(false);
-  },
-
-  setSortBy: async (sortBy) => {
-    set({ sortBy });
-    await get().refreshAll(true);
-  },
-
-  setSearchQuery: async (searchQuery) => {
-    set({ searchQuery });
-    await get().refreshAll(true);
-  },
-
-  createNewNote: async (initialMd = "") => {
-    if (!isTauriRuntime()) return null;
-    const { selectedTag } = get();
-    const seed =
-      initialMd || (selectedTag ? `\n\n#${selectedTag}` : "");
-    const created = await api.createNote(seed);
-    set({ view: "all", selectedNoteId: created.id, activeNote: created });
-    await get().refreshAll(true);
-    return created;
-  },
-
-  saveActiveNoteContent: async (noteId, contentMd) => {
-    if (!isTauriRuntime()) return;
-    set({ savingState: "saving" });
-    try {
-      const updated = await api.updateNote(noteId, contentMd);
-      const { selectedNoteId } = get();
-      if (selectedNoteId === noteId) {
-        set({ activeNote: updated, savingState: "saved" });
-      }
-      // Refresh summaries, counts, and tags silently without resetting editor selection
-      const { view, selectedTag, sortBy, searchQuery } = get();
-      const [notes, counts, tags] = await Promise.all([
-        api.listNotes({
-          view,
-          tag: selectedTag,
-          sortBy,
-          query: searchQuery.trim() || undefined,
-        }),
-        api.getSidebarCounts(),
-        api.listTagsWithCounts(),
-      ]);
-      set({ notes, counts, tags });
-    } catch (err) {
-      console.error("Failed to save note:", err);
-      set({ savingState: "idle" });
-    }
-  },
-
-  togglePin: async (noteId) => {
-    if (!isTauriRuntime()) return;
-    await api.togglePinNote(noteId);
-    await get().refreshAll(true);
-  },
-
-  softDelete: async (noteId) => {
-    if (!isTauriRuntime()) return;
-    await api.softDeleteNote(noteId);
-    await get().refreshAll(true);
-  },
-
-  restoreNote: async (noteId) => {
-    if (!isTauriRuntime()) return;
-    await api.restoreNote(noteId);
-    await get().refreshAll(true);
-  },
-
-  permanentDelete: async (noteId) => {
-    if (!isTauriRuntime()) return;
-    await api.permanentDeleteNote(noteId);
-    await get().refreshAll(true);
-  },
-
-  emptyTrash: async () => {
-    if (!isTauriRuntime()) return;
-    await api.emptyTrash();
-    await get().refreshAll(false);
-  },
-
-  renameTag: async (oldName, newName) => {
-    if (!isTauriRuntime()) return;
-    await api.renameTag(oldName, newName);
-    if (get().selectedTag === oldName) {
-      set({ selectedTag: newName });
-    }
-    await get().refreshAll(true);
-  },
-
-  loadRevisions: async (noteId) => {
-    if (!isTauriRuntime()) return;
-    try {
-      const revisions = await api.listNoteRevisions(noteId);
-      if (get().selectedNoteId === noteId) {
-        set({ revisions });
-      }
-    } catch (err) {
-      console.error("Failed to load revisions:", err);
-    }
-  },
-
-  restoreRevision: async (noteId, revisionId) => {
-    if (!isTauriRuntime()) return;
-    const restored = await api.restoreNoteRevision(noteId, revisionId);
-    set({ activeNote: restored });
-    await get().refreshAll(true);
-    await get().loadRevisions(noteId);
-  },
-
-  selectAdjacentNote: async (delta) => {
-    const { notes, selectedNoteId } = get();
-    if (notes.length === 0) return;
-    const idx = notes.findIndex((n) => n.id === selectedNoteId);
-    const nextIdx =
-      idx === -1
-        ? 0
-        : Math.max(0, Math.min(notes.length - 1, idx + delta));
-    const target = notes[nextIdx];
-    if (target && target.id !== selectedNoteId) {
-      await get().selectNote(target.id);
-    }
-  },
-}));
+export const useNotesStore = createNotesStore();

@@ -1,7 +1,7 @@
 {
   "name": "fleeting",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.2.0",
   "packageManager": "pnpm@12.23.0",
   "description": "Fleeting (闪念) — Fast, warm, open-source cross-platform quick-capture & lightweight Markdown notes app",
   "type": "module",

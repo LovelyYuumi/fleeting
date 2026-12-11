@@ -214,7 +214,7 @@ flowchart LR
 2. **多级 `#标签` 提取**：识别正文中的 `#标签`（忽略代码块、行内代码、URL 锚点如 `https://a.com#top`、以及标题 `# `），支持中英文、数字、下划线、连字符及 `/` 层级（如 `#工作/项目A`）。
    - 解析 `#工作/项目A` 时，关联该标签并可在前端树形渲染父节点 `工作` → 子节点 `项目A`。
 3. **待办状态统计**：扫描 `- [ ]` 与 `- [x]`（忽略代码块内），更新 `todo_total` 和 `todo_done`，驱动「待办事项」智能视图和列表进度标识。
-4. **附件引用管理**：图片粘贴后保存至 `<app_data_dir>/attachments/<sha256前16位>.<ext>`，Markdown 中使用稳定协议路径 `fleeting-asset://<filename>`，前端通过 Tauri 自定义资产协议或 `convertFileSrc` 零拷贝渲染；导出时自动转换为标准相对路径 `./assets/<filename>`。
+4. **附件引用管理**：图片粘贴后保存至 `<app_data_dir>/attachments/<sha256前16位>.<ext>`，Markdown 中使用稳定协议路径 `fleeting-asset://<filename>`，前端通过 Tauri 自定义资产协议或 `convertFileSrc` 零拷贝渲染；导出时自动转换为标准相对路径：单篇为 `./assets/<filename>`，ZIP 归档中的 `notes/` 文件为 `../assets/<filename>`。
 
 ---
 
@@ -401,7 +401,7 @@ note-app/ (fleeting)
 │       │   └── settings.rs        # 配置与草稿持久化
 │       ├── parser.rs              # 标题/嵌套标签/待办统计/CJK 分词
 │       ├── attachments.rs         # 图片哈希存储、读取与孤儿清理
-│       ├── port.rs                # 单篇/全库 Markdown Zip 导入导出
+│       ├── port.rs                # Markdown 导入、单篇导出及批量 ZIP 归档
 │       ├── windows.rs             # 悬浮窗唤起/隐藏、置顶小窗管理
 │       └── commands.rs            # 暴露给前端的全部 Tauri Commands
 ├── README.md                      # 英文开源主页（面向国际社区）
@@ -436,9 +436,10 @@ note-app/ (fleeting)
 
 ## 7. 导入/导出与数据安全
 
-- **单篇导出**：通过系统保存对话框导出为 `<标题>.md`（头部附标准 YAML Frontmatter：`id`, `created_at`, `updated_at`, `tags`），若包含图片则一并导出同目录资源或提示打包。
-- **全库备份导出**：一键打包 `fleeting-backup-YYYYMMDD.zip`，内含所有 `.md` 文件 + `assets/` 图片文件夹 + `metadata.json`，真正做到「随时可带走、绝不锁死用户」。
-- **Markdown 导入**：支持单选/多选 `.md` 文件或整个文件夹批量导入，自动解析 YAML Frontmatter 的日期和标签，并将引用的本地相对路径图片一并迁移入库。
+- **单篇导出**：通过系统保存对话框导出为 `<标题>.md`（含 YAML Frontmatter），并在同级 `assets/` 中保存引用的附件。
+- **批量 Markdown ZIP 归档**：将未删除笔记写入 `notes/`，连同其引用的附件 `assets/` 和归档信息 `metadata.json` 一起打包。不包含历史版本或回收站，并非完整备份，不支持直接从 ZIP 恢复。可解压后导入 Markdown 文件；保留解压后的目录结构以便导入相对路径附件。
+- **附件错误**：单篇和批量导出遇到缺失或不可读的引用附件时，会报出文件名，不会发布不完整的文件或替换已有导出。
+- **Markdown 导入**：支持多选 `.md` 文件；后端也支持遍历传入的目录。仅解析文件开头由独立 `---` 行包围的有效 YAML 元数据映射，保留正文中的分隔线和换行；读取创建/修改时间及标签，并将引用的本地相对路径图片迁移入库。
 
 ---
 

@@ -6,17 +6,55 @@ use crate::models::{
 };
 use crate::windows;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 
-fn emit_notes_changed(app: &AppHandle, kind: &str, note_id: Option<String>) {
+fn emit_notes_changed(
+    app: &AppHandle,
+    kind: &str,
+    note_id: Option<String>,
+    source_window: Option<&str>,
+) {
     let _ = app.emit(
         "fleeting://notes-changed",
         NotesChangedEvent {
             kind: kind.to_string(),
             note_id,
+            source_window: source_window.map(str::to_string),
         },
     );
+}
+
+#[tauri::command]
+pub fn write_editor_clipboard(text: String, html: Option<String>) -> AppResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{
+            NSPasteboard, NSPasteboardItem, NSPasteboardTypeHTML, NSPasteboardTypeString,
+        };
+        use objc2_foundation::{NSArray, NSString};
+
+        // WebKit's HTML pasteboard sanitizer injects the source color scheme.
+        // Supply semantic markup directly so the receiving editor sets the colors.
+        let item = NSPasteboardItem::new();
+        // SAFETY: AppKit supplies both process-lifetime pasteboard type constants.
+        let (plain_type, html_type) = unsafe { (NSPasteboardTypeString, NSPasteboardTypeHTML) };
+        if item.setString_forType(&NSString::from_str(&text), plain_type)
+            && html
+                .as_ref()
+                .is_none_or(|html| item.setString_forType(&NSString::from_str(html), html_type))
+        {
+            let board = NSPasteboard::generalPasteboard();
+            board.clearContents();
+            if board.writeObjects(&NSArray::from_slice(&[ProtocolObject::from_ref(&*item)])) {
+                return Ok(());
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (text, html);
+    Err(AppError::Runtime("Clipboard write failed".into()))
 }
 
 #[tauri::command]
@@ -37,13 +75,9 @@ pub fn get_app_info(db: State<'_, Database>) -> AppResult<AppInfo> {
 }
 
 #[tauri::command]
-pub fn create_note(
-    app: AppHandle,
-    db: State<'_, Database>,
-    content_md: String,
-) -> AppResult<Note> {
+pub fn create_note(app: AppHandle, db: State<'_, Database>, content_md: String) -> AppResult<Note> {
     let note = db.create_note(&content_md)?;
-    emit_notes_changed(&app, "created", Some(note.id.clone()));
+    emit_notes_changed(&app, "created", Some(note.id.clone()), None);
     Ok(note)
 }
 
@@ -55,12 +89,14 @@ pub fn get_note(db: State<'_, Database>, note_id: String) -> AppResult<Note> {
 #[tauri::command]
 pub fn update_note(
     app: AppHandle,
+    window: WebviewWindow,
     db: State<'_, Database>,
     note_id: String,
     content_md: String,
+    expected_content_hash: String,
 ) -> AppResult<Note> {
-    let note = db.update_note(&note_id, &content_md)?;
-    emit_notes_changed(&app, "updated", Some(note.id.clone()));
+    let note = db.update_note_if_current(&note_id, &content_md, &expected_content_hash)?;
+    emit_notes_changed(&app, "updated", Some(note.id.clone()), Some(window.label()));
     Ok(note)
 }
 
@@ -81,30 +117,21 @@ pub fn toggle_pin_note(
     note_id: String,
 ) -> AppResult<Note> {
     let note = db.toggle_pin_note(&note_id, None)?;
-    emit_notes_changed(&app, "updated", Some(note.id.clone()));
+    emit_notes_changed(&app, "updated", Some(note.id.clone()), None);
     Ok(note)
 }
 
 #[tauri::command]
-pub fn soft_delete_note(
-    app: AppHandle,
-    db: State<'_, Database>,
-    note_id: String,
-) -> AppResult<()> {
+pub fn soft_delete_note(app: AppHandle, db: State<'_, Database>, note_id: String) -> AppResult<()> {
     db.soft_delete_note(&note_id)?;
-    let _ = windows::close_pinned_note_window(&app, &note_id);
-    emit_notes_changed(&app, "deleted", Some(note_id));
+    emit_notes_changed(&app, "deleted", Some(note_id), None);
     Ok(())
 }
 
 #[tauri::command]
-pub fn restore_note(
-    app: AppHandle,
-    db: State<'_, Database>,
-    note_id: String,
-) -> AppResult<Note> {
+pub fn restore_note(app: AppHandle, db: State<'_, Database>, note_id: String) -> AppResult<Note> {
     let note = db.restore_note(&note_id)?;
-    emit_notes_changed(&app, "restored", Some(note.id.clone()));
+    emit_notes_changed(&app, "restored", Some(note.id.clone()), None);
     Ok(note)
 }
 
@@ -115,15 +142,14 @@ pub fn permanent_delete_note(
     note_id: String,
 ) -> AppResult<()> {
     db.permanent_delete_note(&note_id)?;
-    let _ = windows::close_pinned_note_window(&app, &note_id);
-    emit_notes_changed(&app, "purged", Some(note_id));
+    emit_notes_changed(&app, "purged", Some(note_id), None);
     Ok(())
 }
 
 #[tauri::command]
 pub fn empty_trash(app: AppHandle, db: State<'_, Database>) -> AppResult<usize> {
     let count = db.empty_trash()?;
-    emit_notes_changed(&app, "purged", None);
+    emit_notes_changed(&app, "purged", None, None);
     Ok(count)
 }
 
@@ -149,7 +175,7 @@ pub fn rename_tag(
     new_name: String,
 ) -> AppResult<usize> {
     let count = db.rename_tag(&old_name, &new_name)?;
-    emit_notes_changed(&app, "tags_renamed", None);
+    emit_notes_changed(&app, "tags_renamed", None, None);
     Ok(count)
 }
 
@@ -164,12 +190,14 @@ pub fn list_note_revisions(
 #[tauri::command]
 pub fn restore_note_revision(
     app: AppHandle,
+    window: WebviewWindow,
     db: State<'_, Database>,
     note_id: String,
     revision_id: i64,
+    expected_content_hash: String,
 ) -> AppResult<Note> {
-    let note = db.restore_revision(&note_id, revision_id)?;
-    emit_notes_changed(&app, "updated", Some(note.id.clone()));
+    let note = db.restore_revision_if_current(&note_id, revision_id, &expected_content_hash)?;
+    emit_notes_changed(&app, "updated", Some(note.id.clone()), Some(window.label()));
     Ok(note)
 }
 
@@ -307,7 +335,7 @@ pub fn import_markdown_files(
     let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let result = db.import_markdown_paths(&pb)?;
     if result.imported_count > 0 {
-        emit_notes_changed(&app, "imported", result.note_ids.first().cloned());
+        emit_notes_changed(&app, "imported", result.note_ids.first().cloned(), None);
     }
     Ok(result)
 }

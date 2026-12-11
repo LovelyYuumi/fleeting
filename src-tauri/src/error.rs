@@ -12,6 +12,8 @@ pub enum AppError {
     Zip(#[from] zip::result::ZipError),
     #[error("Not found: {0}")]
     NotFound(String),
+    #[error("NOTE_EDIT_CONFLICT")]
+    NoteEditConflict,
     #[error("Invalid input: {0}")]
     InvalidInput(String),
     #[error("Window or shortcut error: {0}")]

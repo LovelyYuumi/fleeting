@@ -165,4 +165,26 @@ pub struct ImportResult {
 pub struct NotesChangedEvent {
     pub kind: String,
     pub note_id: Option<String>,
+    pub source_window: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NotesChangedEvent;
+    use serde_json::{json, to_value};
+
+    #[test]
+    fn notes_changed_event_serializes_source_window_or_null() {
+        for source_window in [Some("pinned-note"), None] {
+            let event = NotesChangedEvent {
+                kind: "updated".into(),
+                note_id: Some("note-id".into()),
+                source_window: source_window.map(str::to_string),
+            };
+            assert_eq!(
+                to_value(event).unwrap(),
+                json!({"kind": "updated", "noteId": "note-id", "sourceWindow": source_window})
+            );
+        }
+    }
 }

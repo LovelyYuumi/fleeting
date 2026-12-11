@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, FolderOpen, RotateCcw, Upload, X } from "lucide-react";
+import { AppUpdateSettings } from "@/components/update/AppUpdateNotice";
+import type { AppUpdateController } from "@/lib/appUpdate";
 import { api, isTauriRuntime } from "@/lib/tauri";
 import { formatAccelerator, keyboardEventToAccelerator } from "@/lib/platform";
 import { useModalDialog } from "@/lib/dialogDismiss";
@@ -8,6 +10,7 @@ import { translate } from "@/i18n";
 import type { LanguageCode, ThemePreference } from "@/types";
 
 interface SettingsModalProps {
+  update: AppUpdateController;
   open: boolean;
   onClose: () => void;
   onNotesImported: (count: number) => void;
@@ -15,6 +18,7 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal({
+  update,
   open,
   onClose,
   onNotesImported,
@@ -30,11 +34,13 @@ export function SettingsModal({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [recordingField, setRecordingField] = useState<"quick" | "main" | null>(null);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useModalDialog(dialogRef, open, () => {
     setRecordingField(null);
     setShortcutError(null);
+    setExportError(null);
     onClose();
   });
 
@@ -95,6 +101,7 @@ export function SettingsModal({
 
   const handleExportZip = async () => {
     if (!isTauriRuntime() || busy) return;
+    setExportError(null);
     setBusy(true);
     try {
       const dest = await api.pickSaveZipPath();
@@ -106,6 +113,10 @@ export function SettingsModal({
           assets: res.attachmentCount,
         })
       );
+    } catch (error) {
+      const reason = String(error);
+      const message = t("settings.exportFailed", { reason });
+      setExportError(message === "settings.exportFailed" ? reason : message);
     } finally {
       setBusy(false);
     }
@@ -320,7 +331,11 @@ export function SettingsModal({
             </SettingRow>
           </Section>
 
-          {/* Data & Backup */}
+          <Section title={t("update.title")}>
+            <AppUpdateSettings update={update} t={t} />
+          </Section>
+
+          {/* Data import/export */}
           <Section title={t("settings.data")}>
             {appInfo && (
               <div className="flex items-center justify-between gap-2">
@@ -375,6 +390,11 @@ export function SettingsModal({
                 {t("settings.exportZip")}
               </button>
             </div>
+            {exportError && (
+              <p role="alert" className="break-words text-[12px]" style={{ color: "var(--danger)" }}>
+                {exportError}
+              </p>
+            )}
           </Section>
 
           {appInfo && (

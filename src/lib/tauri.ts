@@ -1,5 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppInfo,
@@ -19,6 +20,19 @@ import type {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function currentWindowLabel(): string | null {
+  return isTauriRuntime() ? getCurrentWindow().label : null;
+}
+
+export function disposeTauriListeners(...subscriptions: Promise<UnlistenFn>[]): () => void {
+  for (const subscription of subscriptions) {
+    void subscription.catch((error) => console.error("Failed to subscribe to Tauri events:", error));
+  }
+  return () => {
+    for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten(), () => {});
+  };
 }
 
 let cachedAttachmentsDir = "";
@@ -73,10 +87,12 @@ export function dehydrateMarkdownAssets(md: string): string {
 
 export const api = {
   getAppInfo: () => invoke<AppInfo>("get_app_info"),
+  writeEditorClipboard: (text: string, html: string | null) =>
+    invoke<void>("write_editor_clipboard", { text, html }),
   createNote: (contentMd: string) => invoke<Note>("create_note", { contentMd }),
   getNote: (noteId: string) => invoke<Note>("get_note", { noteId }),
-  updateNote: (noteId: string, contentMd: string) =>
-    invoke<Note>("update_note", { noteId, contentMd }),
+  updateNote: (noteId: string, contentMd: string, expectedContentHash: string) =>
+    invoke<Note>("update_note", { noteId, contentMd, expectedContentHash }),
   listNotes: (filter: NoteFilter) => invoke<NoteSummary[]>("list_notes", { filter }),
   getSidebarCounts: () => invoke<SidebarCounts>("get_sidebar_counts"),
   togglePinNote: (noteId: string) => invoke<Note>("toggle_pin_note", { noteId }),
@@ -91,8 +107,8 @@ export const api = {
     invoke<number>("rename_tag", { oldName, newName }),
   listNoteRevisions: (noteId: string) =>
     invoke<NoteRevision[]>("list_note_revisions", { noteId }),
-  restoreNoteRevision: (noteId: string, revisionId: number) =>
-    invoke<Note>("restore_note_revision", { noteId, revisionId }),
+  restoreNoteRevision: (noteId: string, revisionId: number, expectedContentHash: string) =>
+    invoke<Note>("restore_note_revision", { noteId, revisionId, expectedContentHash }),
   saveImageAttachment: (bytes: number[], mimeType: string) =>
     invoke<AttachmentInfo>("save_image_attachment", { bytes, mimeType }),
   readAttachmentDataUrl: (filename: string) =>
@@ -125,7 +141,7 @@ export const api = {
   pickSaveZipPath: () => {
     const today = new Date().toISOString().slice(0, 10).replaceAll("-", "");
     return saveDialog({
-      defaultPath: `fleeting-backup-${today}.zip`,
+      defaultPath: `fleeting-archive-${today}.zip`,
       filters: [{ name: "ZIP Archive", extensions: ["zip"] }],
     });
   },

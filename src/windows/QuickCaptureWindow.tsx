@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CornerDownLeft, ExternalLink, Eraser, Feather } from "lucide-react";
 import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/editor/MarkdownEditor";
+import { useUpdateParticipation } from "@/components/update/useUpdateParticipation";
 import { api, isTauriRuntime } from "@/lib/tauri";
+import { createDraftWriter, type DraftStatus } from "@/lib/quickDraft";
 import { formatAccelerator } from "@/lib/platform";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { translate } from "@/i18n";
@@ -14,24 +16,40 @@ export function QuickCaptureWindow() {
 
   const editorRef = useRef<MarkdownEditorHandle | null>(null);
   const [content, setContent] = useState("");
-  const [docKey, setDocKey] = useState("quick-0");
+  const [docNumber, setDocNumber] = useState(0);
   const [tags, setTags] = useState<TagCount[]>([]);
   const [savedFlash, setSavedFlash] = useState(false);
-  const draftTimerRef = useRef<number | null>(null);
-  const isSavingRef = useRef(false);
-
-  const loadTagsAndDraft = useCallback(async () => {
-    if (!isTauriRuntime()) return;
-    const [draft, tagList] = await Promise.all([api.getDraft(), api.listTagsWithCounts()]);
-    setTags(tagList);
-    if (draft) {
-      setContent(draft);
-    }
-  }, []);
+  const [draftStatus, setDraftStatus] = useState<DraftStatus>("saved");
+  const [actionFailed, setActionFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const latestContent = useRef("");
+  const edited = useRef(false);
+  const busyRef = useRef(false);
+  const submittedContent = useRef<string | null>(null);
+  const [writer] = useState(() => createDraftWriter(
+    (md) => isTauriRuntime() ? api.saveDraft(md) : Promise.resolve(),
+    setDraftStatus,
+  ));
+  const isUpdateFrozen = useUpdateParticipation({
+    hasPendingWork: () => busyRef.current || (editorRef.current?.hasPendingUpdateWork() ?? false),
+    // An unedited editor may still be loading an existing on-disk draft.
+    flush: async () => !edited.current || writer.flush(latestContent.current),
+  });
 
   useEffect(() => {
-    void loadSettings().then(() => loadTagsAndDraft());
-  }, [loadSettings, loadTagsAndDraft]);
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    void loadSettings().then(() => Promise.all([api.getDraft(), api.listTagsWithCounts()]))
+      .then(([draft, tagList]) => {
+        if (cancelled) return;
+        setTags(tagList);
+        if (!edited.current) {
+          latestContent.current = draft;
+          setContent(draft);
+        }
+      }).catch(() => { if (!cancelled) setActionFailed(true); });
+    return () => { cancelled = true; };
+  }, [loadSettings]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -41,7 +59,9 @@ export function QuickCaptureWindow() {
 
     void api.onQuickCaptureOpened(() => {
       void api.listTagsWithCounts().then(setTags);
-      setTimeout(() => editorRef.current?.focus("end"), 30);
+      setTimeout(() => {
+        if (!isUpdateFrozen()) editorRef.current?.focus("end");
+      }, 30);
     }).then((fn) => {
       unlistenOpen = fn;
     });
@@ -61,71 +81,80 @@ export function QuickCaptureWindow() {
       unlistenSettings?.();
       unlistenNotes?.();
     };
-  }, [applyExternalSettings]);
+  }, [applyExternalSettings, isUpdateFrozen]);
 
   const handleChange = useCallback((md: string) => {
+    if (busyRef.current) return;
+    edited.current = true;
+    latestContent.current = md;
     setContent(md);
-    if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
-    draftTimerRef.current = window.setTimeout(() => {
-      if (isTauriRuntime()) {
-        void api.saveDraft(md);
-      }
-    }, 250);
+    setActionFailed(false);
+    writer.schedule(md);
+  }, [writer]);
+
+  const resetDraft = useCallback(() => {
+    submittedContent.current = null;
+    latestContent.current = "";
+    setContent("");
+    setDocNumber((number) => number + 1);
   }, []);
 
-  const handleSaveAndClose = useCallback(async () => {
-    if (isSavingRef.current) return;
-    const trimmed = content.trim();
-    if (!trimmed) {
-      if (isTauriRuntime()) await api.hideQuickCapture();
-      return;
-    }
-    isSavingRef.current = true;
+  const runDraftAction = useCallback(async (action: () => Promise<void>) => {
+    if (busyRef.current || isUpdateFrozen()) return;
+    busyRef.current = true;
+    edited.current = true;
+    setBusy(true);
+    setActionFailed(false);
     try {
-      if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
-      if (isTauriRuntime()) {
-        await api.createNote(content);
-        await api.saveDraft("");
-      }
-      setContent("");
-      setDocKey((prev) => `quick-${Date.now()}-${prev.length}`);
+      await action();
+    } catch {
+      setActionFailed(true);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }, [isUpdateFrozen]);
+
+  const handleSaveAndClose = useCallback(() => runDraftAction(async () => {
+    const md = latestContent.current;
+    if (md.trim() && submittedContent.current !== md) {
+      if (!(await writer.flush(md))) return;
+      if (isTauriRuntime()) await api.createNote(md);
+      submittedContent.current = md;
+    }
+    if (!(await writer.flush(""))) return;
+    resetDraft();
+    if (md.trim()) {
       setSavedFlash(true);
-      window.setTimeout(async () => {
-        setSavedFlash(false);
-        isSavingRef.current = false;
-        if (isTauriRuntime()) {
-          await api.hideQuickCapture();
-        }
-      }, 220);
-    } catch (err) {
-      isSavingRef.current = false;
-      console.error("Failed to save quick capture:", err);
+      await new Promise((resolve) => window.setTimeout(resolve, 220));
+      setSavedFlash(false);
     }
-  }, [content]);
+    if (isTauriRuntime()) await api.hideQuickCapture();
+  }), [resetDraft, runDraftAction, writer]);
 
-  const handleClearDraft = async () => {
-    setContent("");
-    setDocKey(`quick-${Date.now()}`);
-    if (isTauriRuntime()) {
-      await api.saveDraft("");
-    }
-    editorRef.current?.focus("start");
-  };
+  const handleClearDraft = () => runDraftAction(async () => {
+    if (await writer.flush("")) resetDraft();
+  });
 
-  // Esc hides quick capture while preserving draft (respects IME & tag autocomplete Esc)
+  const hideWithDraft = useCallback((openMain = false) => runDraftAction(async () => {
+    if (!isTauriRuntime()) return;
+    const md = latestContent.current;
+    const alreadySubmitted = submittedContent.current === md;
+    if (!(await writer.flush(alreadySubmitted ? "" : md))) return;
+    if (alreadySubmitted) resetDraft();
+    if (openMain) await api.openMainWindow();
+    await api.hideQuickCapture();
+  }), [resetDraft, runDraftAction, writer]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        if (isTauriRuntime()) {
-          void api.saveDraft(content).then(() => api.hideQuickCapture());
-        }
-      }
+      if (e.isComposing || e.defaultPrevented || e.key !== "Escape") return;
+      e.preventDefault();
+      void hideWithDraft();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [content]);
+  }, [hideWithDraft]);
 
   return (
     <div
@@ -154,9 +183,12 @@ export function QuickCaptureWindow() {
           <span className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
             {t("quick.title")}
           </span>
-          {content.trim().length > 0 && !savedFlash && (
-            <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-              · {t("quick.draftSaved")}
+          {!savedFlash && (actionFailed || draftStatus === "error") && (
+            <span className="text-[11px]" role="status">· {t("quick.draftFailed")}</span>
+          )}
+          {!savedFlash && !actionFailed && draftStatus !== "error" && content.trim().length > 0 && (
+            <span className="text-[11px]" role="status" style={{ color: "var(--text-muted)" }}>
+              · {t(draftStatus === "saving" ? "editor.saving" : "quick.draftSaved")}
             </span>
           )}
           {savedFlash && (
@@ -175,6 +207,7 @@ export function QuickCaptureWindow() {
             <button
               type="button"
               onClick={handleClearDraft}
+              disabled={busy}
               title={t("quick.clearDraft")}
               className="flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-secondary)" }}
@@ -184,11 +217,8 @@ export function QuickCaptureWindow() {
           )}
           <button
             type="button"
-            onClick={() => {
-              if (isTauriRuntime()) {
-                void api.openMainWindow().then(() => api.hideQuickCapture());
-              }
-            }}
+            disabled={busy}
+            onClick={() => void hideWithDraft(true)}
             className="flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >
@@ -201,8 +231,10 @@ export function QuickCaptureWindow() {
       {/* Compact Real-Time Markdown Editor */}
       <div className="min-h-0 flex-1">
         <MarkdownEditor
+          key={docNumber}
           ref={editorRef}
-          docKey={docKey}
+          docKey={`quick-${docNumber}`}
+          editable={!busy}
           contentMd={content}
           placeholder={t("editor.quickPlaceholder")}
           compact
@@ -215,6 +247,7 @@ export function QuickCaptureWindow() {
             <button
               type="button"
               onClick={handleSaveAndClose}
+              disabled={busy}
               className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-[12px] font-medium text-white transition-colors"
               style={{
                 background: "var(--accent)",

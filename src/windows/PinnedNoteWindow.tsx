@@ -1,104 +1,104 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ExternalLink, Pin, X } from "lucide-react";
-import { MarkdownEditor } from "@/components/editor/MarkdownEditor";
-import { api, isTauriRuntime } from "@/lib/tauri";
+import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/editor/MarkdownEditor";
+import { NoteSaveStatus } from "@/components/editor-save/NoteSaveStatus";
+import { useUpdateParticipation } from "@/components/update/useUpdateParticipation";
+import { createNoteSave, errorReason } from "@/lib/noteSave";
+import { api, currentWindowLabel, disposeTauriListeners, isTauriRuntime } from "@/lib/tauri";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { translate } from "@/i18n";
-import type { Note, TagCount } from "@/types";
+import type { TagCount } from "@/types";
 
 interface PinnedNoteWindowProps {
   noteId: string;
 }
 
 export function PinnedNoteWindow({ noteId }: PinnedNoteWindowProps) {
-  const { settings, loadSettings, applyExternalSettings } = useSettingsStore();
+  return <PinnedNoteSession key={noteId} noteId={noteId} />;
+}
+
+function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
+  const { settings, loaded: settingsLoaded, loadSettings, applyExternalSettings } = useSettingsStore();
   const language = settings.language;
-  const t = useCallback((k: string) => translate(language, k), [language]);
-
-  const [note, setNote] = useState<Note | null>(null);
-  const [tags, setTags] = useState<TagCount[]>([]);
-  const [opacity, setOpacity] = useState(100);
-  const saveTimerRef = useRef<number | null>(null);
-  const pendingMdRef = useRef<string | null>(null);
-  const localHashRef = useRef<string>("");
-
-  const flushPendingSave = useCallback(async () => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const md = pendingMdRef.current;
-    if (md === null) return;
-    pendingMdRef.current = null;
-    if (isTauriRuntime()) {
-      const updated = await api.updateNote(noteId, md);
-      localHashRef.current = updated.contentHash;
-    }
-  }, [noteId]);
-
-  const fetchNote = useCallback(async () => {
-    if (!isTauriRuntime()) return;
-    try {
-      const [loaded, tagList] = await Promise.all([
-        api.getNote(noteId),
-        api.listTagsWithCounts(),
-      ]);
-      // Skip overwriting active editor when user has unsaved edits or this is our own echo
-      if (pendingMdRef.current !== null || saveTimerRef.current !== null) {
-        setTags(tagList);
-        return;
-      }
-      if (loaded.contentHash === localHashRef.current) {
-        setTags(tagList);
-        return;
-      }
-      setNote(loaded);
-      localHashRef.current = loaded.contentHash;
-      setTags(tagList);
-    } catch {
-      await api.closePinnedNote(noteId);
-    }
-  }, [noteId]);
-
-  useEffect(() => {
-    void loadSettings().then(() => fetchNote());
-  }, [loadSettings, fetchNote]);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let unlistenNotes: (() => void) | undefined;
-    let unlistenSettings: (() => void) | undefined;
-
-    void api.onNotesChanged((ev) => {
-      if (ev.noteId === noteId || ev.noteId === null) {
-        void fetchNote();
-      }
-    }).then((fn) => {
-      unlistenNotes = fn;
-    });
-
-    void api.onSettingsChanged((next) => applyExternalSettings(next)).then((fn) => {
-      unlistenSettings = fn;
-    });
-
-    return () => {
-      unlistenNotes?.();
-      unlistenSettings?.();
-    };
-  }, [noteId, fetchNote, applyExternalSettings]);
-
-  const handleChange = useCallback(
-    (md: string) => {
-      pendingMdRef.current = md;
-      setNote((prev) => (prev ? { ...prev, contentMd: md } : prev));
-      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = window.setTimeout(() => {
-        saveTimerRef.current = null;
-        void flushPendingSave();
-      }, 300);
-    },
-    [flushPendingSave]
+  const t = useCallback(
+    (k: string, vars?: Record<string, string | number>) => translate(language, k, vars),
+    [language]
   );
+
+  const [tags, setTags] = useState<TagCount[]>([]);
+  const tagsRequest = useRef(0);
+  const [opacity, setOpacity] = useState(100);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [{ editor, fetchNote }] = useState(() => {
+    const editor = createNoteSave({
+      update: api.updateNote,
+      create: api.createNote,
+      read: api.getNote,
+      // Reconcile an external write that arrived while our own write was in flight.
+      onWrite: () => void fetchNote(),
+    });
+    async function fetchNote() {
+      if (!isTauriRuntime()) return;
+      try {
+        if (await editor.reload(noteId)) {
+          setLoaded(true);
+          setLoadError(null);
+        }
+      } catch (error) {
+        setLoadError(errorReason(error));
+      }
+    }
+    return { editor, fetchNote };
+  });
+  const saveState = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
+  const { note, editorVersion } = saveState;
+  const editorRef = useRef<MarkdownEditorHandle | null>(null);
+  const isUpdateFrozen = useUpdateParticipation({
+    hasPendingWork: () => editorRef.current?.hasPendingUpdateWork() ?? false,
+    flush: async () => await editor.flush() && editor.cleanCheckpoint() !== null,
+  });
+
+  const fetchTags = useCallback(async () => {
+    const request = ++tagsRequest.current;
+    try {
+      const latest = await api.listTagsWithCounts();
+      if (request === tagsRequest.current) setTags(latest);
+    } catch (error) {
+      console.error("Failed to load tags:", error);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSettings().catch((error) => console.error("Failed to initialize settings:", error));
+    void fetchNote();
+    if (isTauriRuntime()) void fetchTags();
+  }, [loadSettings, fetchNote, fetchTags]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const label = currentWindowLabel();
+    return disposeTauriListeners(
+      api.onNotesChanged((ev) => {
+        void fetchTags();
+        if (ev.sourceWindow !== label && (ev.noteId === noteId || ev.noteId === null)) void fetchNote();
+      }),
+      api.onSettingsChanged(applyExternalSettings),
+    );
+  }, [noteId, fetchNote, fetchTags, applyExternalSettings]);
+
+  const handleChange = useCallback((md: string) => editor.edit(editorVersion, md), [editor, editorVersion]);
+
+  const afterSave = useCallback(async (action: () => Promise<unknown>) => {
+    if (!isTauriRuntime() || isUpdateFrozen()) return;
+    setActionError(null);
+    try {
+      await editor.runAfterSave(() => isUpdateFrozen() ? undefined : action());
+    } catch (error) {
+      setActionError(errorReason(error));
+    }
+  }, [editor, isUpdateFrozen]);
 
   return (
     <div
@@ -143,9 +143,8 @@ export function PinnedNoteWindow({ noteId }: PinnedNoteWindowProps) {
             type="button"
             title={t("pin.openInMain")}
             aria-label={t("pin.openInMain")}
-            onClick={() =>
-              isTauriRuntime() && void flushPendingSave().then(() => api.openMainWindow(noteId))
-            }
+            disabled={!note}
+            onClick={() => void afterSave(() => api.openMainWindow(noteId))}
             className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >
@@ -155,9 +154,7 @@ export function PinnedNoteWindow({ noteId }: PinnedNoteWindowProps) {
             type="button"
             title={t("pin.close")}
             aria-label={t("pin.close")}
-            onClick={() =>
-              isTauriRuntime() && void flushPendingSave().then(() => api.closePinnedNote(noteId))
-            }
+            onClick={() => void afterSave(() => api.closePinnedNote(noteId))}
             className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >
@@ -167,19 +164,37 @@ export function PinnedNoteWindow({ noteId }: PinnedNoteWindowProps) {
       </header>
 
       <div className="min-h-0 flex-1">
-        {note && (
+        {note && settingsLoaded ? (
           <MarkdownEditor
+            key={editorVersion}
+            ref={editorRef}
             docKey={`pin-${note.id}`}
-            contentMd={note.contentMd}
+            contentMd={saveState.editorContentMd}
             placeholder={t("editor.placeholder")}
+            editable={note.deletedAt === null}
             compact
             showToolbar={false}
             availableTags={tags}
             language={language}
             onChange={handleChange}
           />
-        )}
+        ) : !note && loaded && !loadError ? (
+          <p className="px-4 py-3 text-[12px]" role="status">{t("editor.noteUnavailable")}</p>
+        ) : null}
       </div>
+      {note?.deletedAt != null && <p className="px-3 py-1 text-[12px]" role="status">{t("editor.trashBanner")}</p>}
+      {loadError && (
+        <div className="px-3 py-1 text-[12px]" style={{ color: "var(--danger)" }}>
+          <span role="alert">{t("editor.actionFailed", { reason: loadError })}</span>{" "}
+          <button type="button" className="underline" onClick={() => void fetchNote()}>{t("editor.retryLoad")}</button>
+        </div>
+      )}
+      {actionError && (
+        <p className="px-3 py-1 text-[12px]" role="alert" style={{ color: "var(--danger)" }}>
+          {t("editor.actionFailed", { reason: actionError })}
+        </p>
+      )}
+      {note && <NoteSaveStatus editor={editor} state={saveState} t={t} />}
     </div>
   );
 }

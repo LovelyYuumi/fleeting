@@ -7,8 +7,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { Extension } from "@tiptap/core";
-import { EditorContent, useEditor } from "@tiptap/react";
+import { Extension, type Editor } from "@tiptap/core";
+import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Bold from "@tiptap/extension-bold";
 import TaskList from "@tiptap/extension-task-list";
@@ -16,9 +16,11 @@ import TaskItem from "@tiptap/extension-task-item";
 import Placeholder from "@tiptap/extension-placeholder";
 import Image from "@tiptap/extension-image";
 import { Markdown } from "@tiptap/markdown";
+import type { EditorView } from "@tiptap/pm/view";
 import {
   Bold as BoldIcon,
   CheckSquare,
+  ClipboardCopy,
   Code2,
   Hash,
   Heading2,
@@ -27,6 +29,12 @@ import {
   Quote,
   X,
 } from "lucide-react";
+import {
+  handleEditorCopy,
+  isCopyMarkdownShortcut,
+  serializeMarkdownSelection,
+  writeMarkdownToClipboard,
+} from "./clipboard";
 import { TagHighlightExtension } from "./tagHighlightExtension";
 import {
   api,
@@ -36,6 +44,7 @@ import {
   resolveAssetUrl,
 } from "@/lib/tauri";
 import { useModalDialog } from "@/lib/dialogDismiss";
+import { isMac } from "@/lib/platform";
 import { translate } from "@/i18n";
 import type { LanguageCode, TagCount } from "@/types";
 
@@ -72,6 +81,7 @@ export interface MarkdownEditorHandle {
   getMarkdown: () => string;
   setMarkdown: (md: string) => void;
   scrollToHeading: (headingIndex: number) => void;
+  hasPendingUpdateWork: () => boolean;
 }
 
 interface MarkdownEditorProps {
@@ -119,9 +129,45 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   ) {
     const t = useCallback((k: string) => translate(language, k), [language]);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const imagePickerOpen = useRef(false);
+    const pendingImages = useRef(0);
     const lightboxRef = useRef<HTMLDialogElement | null>(null);
     const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+    const [copyStatus, setCopyStatus] = useState<
+      "editor.copyMarkdownSuccess" | "editor.copyMarkdownFailed" | null
+    >(null);
+    const copyStatusTimer = useRef<number | undefined>(undefined);
 
+    useEffect(() => () => window.clearTimeout(copyStatusTimer.current), []);
+
+    const usesNativeClipboard = isTauriRuntime() && isMac();
+    const showCopyStatus = useCallback((success: boolean) => {
+      setCopyStatus(success ? "editor.copyMarkdownSuccess" : "editor.copyMarkdownFailed");
+      window.clearTimeout(copyStatusTimer.current);
+      copyStatusTimer.current = window.setTimeout(() => setCopyStatus(null), 2400);
+    }, []);
+
+    const onEditorCopy = (view: EditorView, event: ClipboardEvent) => handleEditorCopy(
+      view, event, usesNativeClipboard ? {
+        write: api.writeEditorClipboard,
+        onError: () => { if (!view.isDestroyed) showCopyStatus(false); },
+      } : undefined,
+    );
+
+    const copySelectedMarkdown = useCallback(async (ed: Editor) => {
+      if (!ed.markdown || ed.state.selection.empty) return;
+      try {
+        const markdown = serializeMarkdownSelection(ed.state.selection, ed.markdown);
+        if (!markdown) return;
+        if (usesNativeClipboard) await api.writeEditorClipboard(markdown, null);
+        else await writeMarkdownToClipboard(markdown);
+        if (!ed.isDestroyed) showCopyStatus(true);
+      } catch {
+        if (!ed.isDestroyed) showCopyStatus(false);
+      }
+    }, [showCopyStatus, usesNativeClipboard]);
+
+    const liveEditor = useRef<Editor | null>(null);
     const lastEmittedMdRef = useRef<string>(contentMd);
     const lastDocKeyRef = useRef<string>(docKey);
     const onChangeRef = useRef(onChange);
@@ -147,17 +193,39 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 
     useModalDialog(lightboxRef, Boolean(lightboxSrc), () => setLightboxSrc(null));
 
-    const handleUploadImageFile = useCallback(async (file: File): Promise<string | null> => {
-      const arrayBuf = await file.arrayBuffer();
-      const bytes = Array.from(new Uint8Array(arrayBuf));
-      const mime = file.type || "image/png";
-      if (isTauriRuntime()) {
-        const info = await api.saveImageAttachment(bytes, mime);
-        return resolveAssetUrl(info.assetUri);
+    useEffect(() => {
+      const input = fileInputRef.current;
+      if (!input) return;
+      const closePicker = () => { imagePickerOpen.current = false; };
+      input.addEventListener("cancel", closePicker);
+      return () => {
+        input.removeEventListener("cancel", closePicker);
+        closePicker();
+      };
+    }, [editable, showToolbar]);
+
+    const uploadImage = useCallback(async (file: File, insert: (src: string) => void) => {
+      pendingImages.current++;
+      try {
+        if (isTauriRuntime()) {
+          const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+          const info = await api.saveImageAttachment(bytes, file.type || "image/png");
+          insert(resolveAssetUrl(info.assetUri));
+        } else {
+          insert(URL.createObjectURL(file));
+        }
+      } catch (error) {
+        console.error("Failed to insert image:", error);
+      } finally {
+        pendingImages.current--;
       }
-      // Browser preview fallback
-      return URL.createObjectURL(file);
     }, []);
+
+    const insertUploadedImage = (view: EditorView, file: File, alt: string) => uploadImage(file, (src) => {
+      if (view.isDestroyed) return;
+      const node = view.state.schema.nodes.image.create({ src, alt });
+      view.dispatch(view.state.tr.replaceSelectionWith(node));
+    });
 
     const editor = useEditor({
       extensions: [
@@ -198,6 +266,16 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           class: "min-h-full focus:outline-none",
           spellcheck: "false",
         },
+        handleDOMEvents: {
+          copy: onEditorCopy,
+          cut: onEditorCopy,
+          keydown(view, event): boolean {
+            if (view.composing || !isCopyMarkdownShortcut(event)) return false;
+            event.preventDefault();
+            if (liveEditor.current) void copySelectedMarkdown(liveEditor.current);
+            return true;
+          },
+        },
         handleKeyDown(_view, event) {
           // Cmd/Ctrl + Enter submit (Quick Capture)
           if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && onSubmitRef.current) {
@@ -215,13 +293,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
               const file = item.getAsFile();
               if (!file) continue;
               event.preventDefault();
-              void handleUploadImageFile(file).then((src) => {
-                if (src) {
-                  const node = view.state.schema.nodes.image.create({ src, alt: "image" });
-                  const tr = view.state.tr.replaceSelectionWith(node);
-                  view.dispatch(tr);
-                }
-              });
+              void insertUploadedImage(view, file, "image");
               return true;
             }
           }
@@ -234,13 +306,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           if (imgFiles.length === 0) return false;
           event.preventDefault();
           for (const file of imgFiles) {
-            void handleUploadImageFile(file).then((src) => {
-              if (src) {
-                const node = view.state.schema.nodes.image.create({ src, alt: file.name });
-                const tr = view.state.tr.replaceSelectionWith(node);
-                view.dispatch(tr);
-              }
-            });
+            void insertUploadedImage(view, file, file.name);
           }
           return true;
         },
@@ -280,6 +346,12 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           setTagMenu((prev) => (prev.active ? { ...prev, active: false } : prev));
         }
       },
+    });
+
+    liveEditor.current = editor;
+    const hasCopySelection = useEditorState({
+      editor,
+      selector: ({ editor }) => (editor ? !editor.state.selection.empty : false),
     });
 
     // Update editable prop dynamically (e.g. Trash notes are read-only)
@@ -365,6 +437,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           if (!editor) return "";
           return dehydrateMarkdownAssets(editor.getMarkdown());
         },
+        hasPendingUpdateWork() {
+          return imagePickerOpen.current || pendingImages.current > 0 ||
+            Boolean(editor && !editor.isDestroyed && editor.view.composing);
+        },
         setMarkdown(md: string) {
           lastEmittedMdRef.current = md;
           editor?.commands.setContent(hydrateMarkdownAssets(md), {
@@ -385,14 +461,14 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       [editor]
     );
 
-    const handlePickImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handlePickImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+      imagePickerOpen.current = false;
       const file = e.target.files?.[0];
       e.target.value = "";
       if (!file || !editor) return;
-      const src = await handleUploadImageFile(file);
-      if (src) {
-        editor.chain().focus().setImage({ src, alt: file.name }).run();
-      }
+      void uploadImage(file, (src) => {
+        if (!editor.isDestroyed) editor.chain().focus().setImage({ src, alt: file.name }).run();
+      });
     };
 
     return (
@@ -512,7 +588,12 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
                   </ToolbarBtn>
                   <ToolbarBtn
                     title={t("editor.insertImage")}
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => {
+                      const input = fileInputRef.current;
+                      if (!input) return;
+                      imagePickerOpen.current = true;
+                      input.click();
+                    }}
                   >
                     <ImagePlus size={14} />
                   </ToolbarBtn>
@@ -525,10 +606,39 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
                   />
                 </>
               )}
+              <button
+                type="button"
+                title={t("editor.copyMarkdown")}
+                aria-label={t("editor.copyMarkdown")}
+                disabled={!hasCopySelection}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  if (!editor) return;
+                  editor.view.focus();
+                  void copySelectedMarkdown(editor);
+                }}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:hover:bg-transparent"
+              >
+                <ClipboardCopy size={14} />
+              </button>
             </div>
             <div className="flex items-center gap-2">{footerRight}</div>
           </div>
         )}
+
+        <div
+          role="status"
+          className={`pointer-events-none absolute right-4 z-30 ${showToolbar ? "bottom-12" : "bottom-3"}`}
+        >
+          {copyStatus && (
+            <span
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-[12px] text-[var(--text-primary)]"
+              style={{ boxShadow: "var(--shadow-float)" }}
+            >
+              {t(copyStatus)}
+            </span>
+          )}
+        </div>
 
         {/* Native <dialog> Image Lightbox */}
         <dialog

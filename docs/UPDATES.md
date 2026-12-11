@@ -1,0 +1,30 @@
+# Fleeting 更新发布
+
+正式版启动约 3 秒后检查更新，常驻时每 6 小时检查一次，也可以在「设置 → 软件更新」手动检查。应用只提示版本更高的正式版；用户选择安装后，先验签，再等待主窗口、隐藏的快记窗口和每个钉窗确认保存。保存失败、编辑冲突或等待超时会中止安装。旧版必须先手动安装一次带此功能的正式版。
+
+## 首次配置签名（维护者）
+
+1. 在仓库之外生成一对长期使用的 **Tauri updater** 密钥。CLI 会交互询问密码，设置高强度密码，并在安全的地方备份私钥及密码：
+
+   ```bash
+   (umask 077; mkdir -p "$HOME/.config/fleeting-signing" &&
+     pnpm tauri signer generate -w "$HOME/.config/fleeting-signing/updater.key")
+   ```
+
+   不要使用 `--force` 覆盖现有密钥。现有安装包只信任它内嵌的公钥；丢失密钥后，不能靠换一对密钥让老客户端继续自动更新。
+2. 在 [`LovelyYuumi/fleeting` 的 Actions secrets and variables](https://github.com/LovelyYuumi/fleeting/settings/secrets/actions) 设置：
+
+   | 类型 | 名称 | 内容 |
+   | --- | --- | --- |
+   | Repository variable | `TAURI_UPDATER_PUBLIC_KEY` | `updater.key.pub` 的完整内容 |
+   | Repository secret | `TAURI_SIGNING_PRIVATE_KEY` | `updater.key` 的完整内容（不是本机路径） |
+   | Repository secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成私钥时输入的密码 |
+
+   私钥与密码不进仓库、日志或聊天。Tauri 更新签名不同于 Apple Developer ID／公证或 Windows Authenticode；它不会消除 Gatekeeper、SmartScreen 或系统权限提示。
+
+## 发布和验证
+
+- 同步 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本，再按发布流程推送与版本相同的稳定标签 `vX.Y.Z`。手动运行 Release 工作流仅构建草稿，不会发布。
+- Release 工作流生成仅在 CI 使用的 Tauri 配置，构建 macOS Apple Silicon、macOS Intel、Windows x64 MSI 和 NSIS 更新包。所有包和签名上传后，由最后一个任务校验下载内容与签名绑定的版本，生成并回读 `latest.json`；失败则保留草稿。
+- 客户端读取 `https://github.com/LovelyYuumi/fleeting/releases/latest/download/latest.json`。不要手动发布资产不完整的草稿、覆盖已发布资产或单独更换公钥。如果没有新版本，应用不会下载或安装任何内容。
+- 干净的本地开发构建默认关闭 updater；`node --test scripts/verify-updater-release.fixtures.mjs` 可离线验证发布守卫。正式对外启用前，用同一对**测试**密钥和独立的 HTTPS 更新源，分别验证 macOS Apple Silicon、Intel 和 Windows 的 MSI/NSIS 安装实例从 N 升级至 N+1，包括笔记与快记草稿保留、损坏包被拒绝，以及保存失败时不重启。

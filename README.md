@@ -26,7 +26,8 @@ Capture fleeting thoughts in under half a second from anywhere on your desktop�
   - Shortcuts Cheat Sheet: `⌘/` / `Ctrl+/`
 - **Pin Any Note to Desktop**: Pop any note out into an always-on-top mini window (`⌥⌘P` / `Ctrl+Alt+P`) with adjustable opacity and live two-way sync.
 - **Real-Time Markdown & Images**: Powered by Tiptap + standard Markdown storage, interactive `- [ ]` task lists, nested `#work/ideas` tag autocomplete, and direct clipboard screenshot paste.
-- **Local-First SQLite + CJK Full-Text Search**: Atomic WAL-mode SQLite database with custom CJK-aware FTS5 indexing for millisecond single-character Chinese and prefix English search. Export single `.md` notes or a full `.zip` backup (including attachments) anytime, and import existing Markdown files.
+- **Local-First SQLite + CJK Full-Text Search**: Atomic WAL-mode SQLite database with custom CJK-aware FTS5 indexing for millisecond single-character Chinese and prefix English search.
+- **Portable Markdown**: Import existing Markdown files or export individual `.md` notes with their attachments. Bulk ZIP export is a Markdown archive of active notes and their referenced attachments. It excludes version history and trash and cannot be restored directly; extract it, preserve the directory layout, and import the Markdown files.
 - **Lightweight & Native**: Built with **Tauri 2 (Rust)** + **React 19 / TypeScript** for low memory footprint (~40 MB resident in tray) and tiny installers.
 
 ---
@@ -81,6 +82,12 @@ Download the prebuilt installer from the [Releases page](https://github.com/Love
 - **Windows**:
   1. Download `Fleeting_*_x64-setup.exe` (recommended) or `Fleeting_*_x64_en-US.msi`.
   2. Double-click to install. If Windows SmartScreen prompts, click **More info** → **Run anyway**.
+
+### In-app updates
+
+Official builds with updates enabled check GitHub Releases on startup and periodically while running. The main window shows a notice when a new version is available. To check manually, open **Settings → Software updates**. Nothing is installed until you choose **Download, install and restart**. If a window cannot save its edits, Fleeting stops the update and keeps your work.
+
+Older builds without the updater need one manual upgrade to an updater-enabled release. Local builds without signing configuration do not check for updates. Maintainers: see [update signing and release setup](docs/UPDATES.md).
 
 ### Uninstall
 

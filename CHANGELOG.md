@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
+### Added
+- Signed in-app updates for official macOS and Windows releases, with automatic and manual checks, opt-in installation, and an all-window save check before restart. Users of older versions need one manual upgrade to enable them.
+- Copy a selection as Markdown with `Cmd/Ctrl+Shift+M` or the editor toolbar in Main and Quick Capture.
+
+### Fixed
+- Ordinary copy and cut preserve list numbering, nesting, and task status in plain and rich text. Copying in macOS dark mode no longer transfers the source text color.
+- Keep unsaved edits on save failures or multi-window conflicts; support saving a copy instead of silently overwriting the original. Isolate undo history on note switches, save before restoring history, and prevent cleared Quick Capture drafts from returning.
+- Respect the active view and order when searching the list, discard stale note selections, and restrict permanent deletion to notes still in Trash.
+- Preserve Markdown with thematic breaks during import and fail safely when exporting notes with missing attachments. The ZIP export is labeled a Markdown archive, not a full backup.
+
 ## [0.1.2] - 2026-12-07
 
 ### Fixed
@@ -50,7 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bilingual UI (i18n)** in Simplified Chinese (`zh-CN`) and English (`en-US`).
 - **Open-source engineering**: MIT License, bilingual READMEs, `CONTRIBUTING.md`, `AGENTS.md`, `docs/BLUEPRINT.md`, and GitHub Actions CI & cross-platform release workflows.
 
-[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/LovelyYuumi/fleeting/releases/tag/v0.1.0

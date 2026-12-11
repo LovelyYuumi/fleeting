@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { X } from "lucide-react";
+import { COPY_MARKDOWN_ACCELERATOR } from "@/components/editor/clipboard";
 import { formatAccelerator } from "@/lib/platform";
 import { useModalDialog } from "@/lib/dialogDismiss";
 import { useSettingsStore } from "@/stores/useSettingsStore";
@@ -112,6 +113,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
         { label: zh ? "斜体" : "Italic", keys: formatAccelerator("CmdOrCtrl+I") },
         { label: zh ? "行内代码" : "Inline Code", keys: formatAccelerator("CmdOrCtrl+E") },
         { label: zh ? "代码块" : "Code Block", keys: formatAccelerator("Alt+CmdOrCtrl+C") },
+        { label: t("editor.copyMarkdown"), keys: formatAccelerator(COPY_MARKDOWN_ACCELERATOR) },
         {
           label: zh ? "一至三级标题" : "Heading 1–3",
           keys: formatAccelerator("CmdOrCtrl+1/2/3"),

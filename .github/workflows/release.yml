@@ -7,25 +7,63 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+# A manual branch run and a tag run can target the same draft.
+concurrency:
+  group: fleeting-release
+  cancel-in-progress: false
 
 jobs:
-  publish-tauri:
+  prepare-release:
+    if: github.repository == 'LovelyYuumi/fleeting'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.draft.outputs.tag }}
+      release-id: ${{ steps.draft.outputs.release-id }}
+      previous-assets: ${{ steps.draft.outputs.previous-assets }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test the release guard offline
+        run: node --test scripts/verify-updater-release.fixtures.mjs
+      - name: Validate version and prepare a single draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: node scripts/verify-updater-release.mjs prepare
+
+  build-tauri:
+    needs: prepare-release
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-latest
-            args: "--target aarch64-apple-darwin"
+            target: aarch64-apple-darwin
+            bundles: app,dmg
           - platform: macos-latest
-            args: "--target x86_64-apple-darwin"
+            target: x86_64-apple-darwin
+            bundles: app,dmg
           - platform: windows-latest
-            args: ""
+            target: x86_64-pc-windows-msvc
+            bundles: msi,nsis
 
     runs-on: ${{ matrix.platform }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@v4
 
@@ -36,7 +74,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.target }}
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -45,40 +83,46 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build and upload Tauri release artifacts
-        uses: tauri-apps/tauri-action@v0
+      - name: Generate CI-only updater configuration
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: node scripts/verify-updater-release.mjs overlay tauri.release-ci.json
+
+      - name: Build, sign, and upload platform artifacts to the draft
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # action-v0.6.2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: v__VERSION__
-          releaseName: "Fleeting v__VERSION__"
-          releaseBody: |
-            ## Fleeting v__VERSION__
-
-            ### Quick Install / 一键安装
-
-            **macOS (Apple Silicon & Intel)**
-            ```bash
-            curl -fsSL https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.sh | bash
-            ```
-
-            **Windows (PowerShell)**
-            ```powershell
-            irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.ps1 | iex
-            ```
-
-            Or download the installer for your platform from the assets below (`.dmg` for macOS, `.exe` / `.msi` for Windows).
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          releaseId: ${{ needs.prepare-release.outputs.release-id }}
+          # The action merges and replaces latest.json without locking; the final job is its only writer.
+          includeUpdaterJson: false
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config tauri.release-ci.json
 
   finalize-release:
-    needs: publish-tauri
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare-release, build-tauri]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Publish release once all platform artifacts are uploaded
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate uploaded signatures, write latest.json, and verify it from GitHub
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft=false
+          GH_TOKEN: ${{ github.token }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release-id }}
+          PREVIOUS_ASSET_IDS: ${{ needs.prepare-release.outputs.previous-assets }}
+        run: node scripts/verify-updater-release.mjs finalize
+
+      - name: Publish the verified stable tag as latest
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft=false --prerelease=false --latest

@@ -1,8 +1,10 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::models::{Note, NoteFilter, NoteRevision, NoteSummary, SidebarCounts, TagCount};
-use crate::parser::{compute_content_hash, parse_markdown, rename_tag_in_markdown, tokenize_for_fts};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::models::{Note, NoteRevision, SidebarCounts, TagCount};
+use crate::parser::{
+    compute_content_hash, parse_markdown, rename_tag_in_markdown, tokenize_for_fts,
+};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
 const REVISION_MIN_INTERVAL_MS: i64 = 5 * 60 * 1000;
@@ -13,8 +15,8 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn fetch_note_tags(conn: &Connection, note_id: &str) -> AppResult<Vec<String>> {
-    let mut stmt = conn.prepare(
+pub(super) fn fetch_note_tags(conn: &Connection, note_id: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare_cached(
         "SELECT t.name FROM tags t
          INNER JOIN note_tags nt ON nt.tag_id = t.id
          WHERE nt.note_id = ?1
@@ -33,11 +35,10 @@ fn sync_note_tags(conn: &Connection, note_id: &str, tags: &[String], now: i64) -
             "INSERT OR IGNORE INTO tags (name, created_at) VALUES (?1, ?2)",
             params![tag, now],
         )?;
-        let tag_id: i64 = conn.query_row(
-            "SELECT id FROM tags WHERE name = ?1",
-            params![tag],
-            |row| row.get(0),
-        )?;
+        let tag_id: i64 =
+            conn.query_row("SELECT id FROM tags WHERE name = ?1", params![tag], |row| {
+                row.get(0)
+            })?;
         conn.execute(
             "INSERT OR IGNORE INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
             params![note_id, tag_id],
@@ -51,11 +52,7 @@ fn sync_note_tags(conn: &Connection, note_id: &str, tags: &[String], now: i64) -
     Ok(())
 }
 
-fn sync_note_attachments(
-    conn: &Connection,
-    note_id: &str,
-    filenames: &[String],
-) -> AppResult<()> {
+fn sync_note_attachments(conn: &Connection, note_id: &str, filenames: &[String]) -> AppResult<()> {
     conn.execute(
         "DELETE FROM note_attachments WHERE note_id = ?1",
         params![note_id],
@@ -104,7 +101,7 @@ fn maybe_insert_revision(
     now: i64,
     force: bool,
 ) -> AppResult<()> {
-    if content_md.trim().is_empty() {
+    if !force && content_md.trim().is_empty() {
         return Ok(());
     }
 
@@ -195,6 +192,25 @@ fn read_note_inner(conn: &Connection, note_id: &str) -> AppResult<Note> {
     Ok(Note { tags, ..note })
 }
 
+fn read_note_for_edit(
+    tx: &Transaction<'_>,
+    note_id: &str,
+    expected_content_hash: Option<&str>,
+) -> AppResult<Note> {
+    let note = match read_note_inner(tx, note_id) {
+        Err(AppError::NotFound(_)) if expected_content_hash.is_some() => {
+            return Err(AppError::NoteEditConflict);
+        }
+        result => result?,
+    };
+    if expected_content_hash
+        .is_some_and(|hash| note.deleted_at.is_some() || note.content_hash != hash)
+    {
+        return Err(AppError::NoteEditConflict);
+    }
+    Ok(note)
+}
+
 impl Database {
     pub fn create_note(&self, content_md: &str) -> AppResult<Note> {
         self.create_note_with_timestamps(content_md, None, None)
@@ -240,7 +256,7 @@ impl Database {
         sync_note_tags(&tx, &id, &parsed.tags, now)?;
         sync_note_attachments(&tx, &id, &parsed.attachment_filenames)?;
         upsert_fts(&tx, &id, &parsed.title, &parsed.plain_text, &parsed.tags)?;
-        maybe_insert_revision(&tx, &id, content_md, &hash, now, true)?;
+        maybe_insert_revision(&tx, &id, content_md, &hash, now, false)?;
 
         let note = read_note_inner(&tx, &id)?;
         tx.commit()?;
@@ -253,28 +269,47 @@ impl Database {
     }
 
     pub fn update_note(&self, note_id: &str, content_md: &str) -> AppResult<Note> {
+        self.update_note_inner(note_id, content_md, None)
+    }
+
+    pub fn update_note_if_current(
+        &self,
+        note_id: &str,
+        content_md: &str,
+        expected_content_hash: &str,
+    ) -> AppResult<Note> {
+        self.update_note_inner(note_id, content_md, Some(expected_content_hash))
+    }
+
+    fn update_note_inner(
+        &self,
+        note_id: &str,
+        content_md: &str,
+        expected_content_hash: Option<&str>,
+    ) -> AppResult<Note> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-
-        let existing_hash: Option<String> = tx
-            .query_row(
-                "SELECT content_hash FROM notes WHERE id = ?1",
-                params![note_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-
-        let existing_hash =
-            existing_hash.ok_or_else(|| AppError::NotFound(format!("Note {}", note_id)))?;
-
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = read_note_for_edit(&tx, note_id, expected_content_hash)?;
         let new_hash = compute_content_hash(content_md);
-        if existing_hash == new_hash {
-            let note = read_note_inner(&tx, note_id)?;
-            tx.commit()?;
-            return Ok(note);
-        }
+        let note = if current.content_hash == new_hash {
+            current
+        } else {
+            let now = now_ms();
+            Self::persist_note_content(&tx, note_id, content_md, &new_hash, now)?;
+            maybe_insert_revision(&tx, note_id, content_md, &new_hash, now, false)?;
+            read_note_inner(&tx, note_id)?
+        };
+        tx.commit()?;
+        Ok(note)
+    }
 
-        let now = now_ms();
+    fn persist_note_content(
+        tx: &Transaction<'_>,
+        note_id: &str,
+        content_md: &str,
+        new_hash: &str,
+        now: i64,
+    ) -> AppResult<()> {
         let parsed = parse_markdown(content_md);
 
         tx.execute(
@@ -306,120 +341,10 @@ impl Database {
             ],
         )?;
 
-        sync_note_tags(&tx, note_id, &parsed.tags, now)?;
-        sync_note_attachments(&tx, note_id, &parsed.attachment_filenames)?;
-        upsert_fts(&tx, note_id, &parsed.title, &parsed.plain_text, &parsed.tags)?;
-        maybe_insert_revision(&tx, note_id, content_md, &new_hash, now, false)?;
-
-        let note = read_note_inner(&tx, note_id)?;
-        tx.commit()?;
-        Ok(note)
-    }
-
-    pub fn list_notes(&self, filter: &NoteFilter) -> AppResult<Vec<NoteSummary>> {
-        if let Some(q) = filter.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let results = self.search_notes(q, 100)?;
-            let conn = self.conn.lock().unwrap();
-            let mut out = Vec::with_capacity(results.len());
-            for item in results {
-                if let Ok(note) = read_note_inner(&conn, &item.id) {
-                    if note.deleted_at.is_some() {
-                        continue;
-                    }
-                    if let Some(tag) = filter.tag.as_deref() {
-                        let prefix = format!("{}/", tag);
-                        if !note.tags.iter().any(|t| t == tag || t.starts_with(&prefix)) {
-                            continue;
-                        }
-                    }
-                    out.push(NoteSummary {
-                        id: note.id,
-                        title: note.title,
-                        excerpt: note.excerpt,
-                        is_pinned: note.is_pinned,
-                        todo_total: note.todo_total,
-                        todo_done: note.todo_done,
-                        word_count: note.word_count,
-                        has_image: note.has_image,
-                        tags: note.tags,
-                        created_at: note.created_at,
-                        updated_at: note.updated_at,
-                        deleted_at: note.deleted_at,
-                    });
-                }
-            }
-            return Ok(out);
-        }
-
-        let conn = self.conn.lock().unwrap();
-        let view = filter.view.as_deref().unwrap_or("all");
-        let order_col = match filter.sort_by.as_deref() {
-            Some("created") => "n.created_at DESC",
-            _ => "n.updated_at DESC",
-        };
-
-        let mut sql = String::from(
-            "SELECT DISTINCT n.id, n.title, n.excerpt, n.is_pinned, n.todo_total, n.todo_done,
-                    n.word_count, n.has_image, n.created_at, n.updated_at, n.deleted_at
-             FROM notes n ",
-        );
-
-        let mut where_clauses: Vec<String> = Vec::new();
-        let mut bound_tag: Option<String> = None;
-        let mut bound_tag_prefix: Option<String> = None;
-
-        if let Some(tag) = filter.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            sql.push_str(
-                "INNER JOIN note_tags nt ON nt.note_id = n.id
-                 INNER JOIN tags t ON t.id = nt.tag_id ",
-            );
-            where_clauses.push("n.deleted_at IS NULL".to_string());
-            where_clauses.push("(t.name = ?1 OR t.name LIKE ?2)".to_string());
-            bound_tag = Some(tag.to_string());
-            bound_tag_prefix = Some(format!("{}/%", tag));
-        } else {
-            match view {
-                "trash" => where_clauses.push("n.deleted_at IS NOT NULL".to_string()),
-                "pinned" => {
-                    where_clauses.push("n.deleted_at IS NULL".to_string());
-                    where_clauses.push("n.is_pinned = 1".to_string());
-                }
-                "todos" => {
-                    where_clauses.push("n.deleted_at IS NULL".to_string());
-                    where_clauses.push("n.todo_total > 0 AND n.todo_done < n.todo_total".to_string());
-                }
-                _ => where_clauses.push("n.deleted_at IS NULL".to_string()),
-            }
-        }
-
-        if !where_clauses.is_empty() {
-            sql.push_str("WHERE ");
-            sql.push_str(&where_clauses.join(" AND "));
-            sql.push(' ');
-        }
-
-        if view == "trash" {
-            sql.push_str("ORDER BY n.deleted_at DESC");
-        } else {
-            sql.push_str(&format!("ORDER BY n.is_pinned DESC, {}", order_col));
-        }
-
-        let mut stmt = conn.prepare(&sql)?;
-        let rows: Vec<NoteSummary> = if let (Some(tag), Some(prefix)) = (bound_tag, bound_tag_prefix)
-        {
-            stmt.query_map(params![tag, prefix], map_summary_row)?
-                .collect::<Result<Vec<_>, _>>()?
-        } else {
-            stmt.query_map([], map_summary_row)?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-
-        let mut out = Vec::with_capacity(rows.len());
-        for mut summary in rows {
-            summary.tags = fetch_note_tags(&conn, &summary.id)?;
-            out.push(summary);
-        }
-        Ok(out)
+        sync_note_tags(tx, note_id, &parsed.tags, now)?;
+        sync_note_attachments(tx, note_id, &parsed.attachment_filenames)?;
+        upsert_fts(tx, note_id, &parsed.title, &parsed.plain_text, &parsed.tags)?;
+        Ok(())
     }
 
     pub fn get_sidebar_counts(&self) -> AppResult<SidebarCounts> {
@@ -463,8 +388,20 @@ impl Database {
             .optional()?
             .ok_or_else(|| AppError::NotFound(format!("Note {}", note_id)))?;
         let next = match force_pinned {
-            Some(v) => if v { 1 } else { 0 },
-            None => if current == 0 { 1 } else { 0 },
+            Some(v) => {
+                if v {
+                    1
+                } else {
+                    0
+                }
+            }
+            None => {
+                if current == 0 {
+                    1
+                } else {
+                    0
+                }
+            }
         };
         conn.execute(
             "UPDATE notes SET is_pinned = ?1, sync_version = sync_version + 1 WHERE id = ?2",
@@ -500,12 +437,24 @@ impl Database {
 
     pub fn permanent_delete_note(&self, note_id: &str) -> AppResult<()> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![note_id])?;
-        let affected = tx.execute("DELETE FROM notes WHERE id = ?1", params![note_id])?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let affected = tx.execute(
+            "DELETE FROM notes WHERE id = ?1 AND deleted_at IS NOT NULL",
+            params![note_id],
+        )?;
         if affected == 0 {
-            return Err(AppError::NotFound(format!("Note {}", note_id)));
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM notes WHERE id = ?1)",
+                params![note_id],
+                |row| row.get(0),
+            )?;
+            return Err(if exists {
+                AppError::InvalidInput("Only notes in the trash can be permanently deleted".into())
+            } else {
+                AppError::NotFound(format!("Note {}", note_id))
+            });
         }
+        tx.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![note_id])?;
         tx.execute(
             "DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM note_tags)",
             [],
@@ -617,42 +566,48 @@ impl Database {
         Ok(rows)
     }
 
-    pub fn restore_revision(&self, note_id: &str, revision_id: i64) -> AppResult<Note> {
-        let (target_md, current_md, current_hash): (String, String, String) = {
-            let conn = self.conn.lock().unwrap();
-            let target: String = conn
-                .query_row(
-                    "SELECT content_md FROM note_revisions WHERE id = ?1 AND note_id = ?2",
-                    params![revision_id, note_id],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| AppError::NotFound(format!("Revision {}", revision_id)))?;
-            let (cur_md, cur_hash): (String, String) = conn
-                .query_row(
-                    "SELECT content_md, content_hash FROM notes WHERE id = ?1",
-                    params![note_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?
-                .ok_or_else(|| AppError::NotFound(format!("Note {}", note_id)))?;
-            (target, cur_md, cur_hash)
+    pub fn restore_revision_if_current(
+        &self,
+        note_id: &str,
+        revision_id: i64,
+        expected_content_hash: &str,
+    ) -> AppResult<Note> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = read_note_for_edit(&tx, note_id, Some(expected_content_hash))?;
+        let target_md: String = tx
+            .query_row(
+                "SELECT content_md FROM note_revisions WHERE id = ?1 AND note_id = ?2",
+                params![revision_id, note_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound(format!("Revision {}", revision_id)))?;
+        let target_hash = compute_content_hash(&target_md);
+        let note = if target_hash == current.content_hash {
+            current
+        } else {
+            let now = now_ms();
+            // Snapshot even empty content: it may be a deliberate edit made before restore.
+            maybe_insert_revision(
+                &tx,
+                note_id,
+                &current.content_md,
+                &current.content_hash,
+                now,
+                true,
+            )?;
+            Self::persist_note_content(&tx, note_id, &target_md, &target_hash, now)?;
+            read_note_inner(&tx, note_id)?
         };
-
-        // Always snapshot current state before restoring so restore is reversible
-        {
-            let conn = self.conn.lock().unwrap();
-            maybe_insert_revision(&conn, note_id, &current_md, &current_hash, now_ms(), true)?;
-        }
-
-        self.update_note(note_id, &target_md)
+        tx.commit()?;
+        Ok(note)
     }
 
     pub fn list_all_active_notes_full(&self) -> AppResult<Vec<Note>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id FROM notes WHERE deleted_at IS NULL ORDER BY created_at DESC",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT id FROM notes WHERE deleted_at IS NULL ORDER BY created_at DESC")?;
         let ids: Vec<String> = stmt
             .query_map([], |r| r.get(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -664,27 +619,111 @@ impl Database {
     }
 }
 
-fn map_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteSummary> {
-    Ok(NoteSummary {
-        id: row.get(0)?,
-        title: row.get(1)?,
-        excerpt: row.get(2)?,
-        is_pinned: row.get::<_, i64>(3)? != 0,
-        todo_total: row.get(4)?,
-        todo_done: row.get(5)?,
-        word_count: row.get(6)?,
-        has_image: row.get::<_, i64>(7)? != 0,
-        tags: Vec::new(),
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
-        deleted_at: row.get(10)?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::NoteFilter;
     use tempfile::tempdir;
+
+    #[test]
+    fn guarded_save_rejects_stale_deleted_and_missing_notes() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().to_path_buf()).unwrap();
+        let initial = db.create_note("Original #old").unwrap();
+        let save =
+            |content: &str, hash: &str| db.update_note_if_current(&initial.id, content, hash);
+        let latest = save("Updated #new", &initial.content_hash).unwrap();
+        assert_eq!(latest.content_hash, compute_content_hash("Updated #new"));
+        assert_eq!(latest.sync_version, initial.sync_version + 1);
+        assert_eq!(latest.tags, ["new"]);
+        assert_eq!(db.list_revisions(&initial.id).unwrap().len(), 1);
+
+        for content in ["Another window", "Updated #new"] {
+            let error = save(content, &initial.content_hash).unwrap_err();
+            assert_eq!(serde_json::to_value(error).unwrap(), "NOTE_EDIT_CONFLICT");
+        }
+        let unchanged = save(&latest.content_md, &latest.content_hash).unwrap();
+        assert_eq!(unchanged.sync_version, latest.sync_version);
+        assert_eq!(unchanged.updated_at, latest.updated_at);
+
+        db.soft_delete_note(&initial.id).unwrap();
+        let deleted = db.get_note(&initial.id).unwrap();
+        let error = save(&latest.content_md, &latest.content_hash).unwrap_err();
+        assert_eq!(serde_json::to_value(error).unwrap(), "NOTE_EDIT_CONFLICT");
+        assert_eq!(
+            db.get_note(&initial.id).unwrap().sync_version,
+            deleted.sync_version
+        );
+        db.permanent_delete_note(&initial.id).unwrap();
+        let error = save("Another window", &latest.content_hash).unwrap_err();
+        assert_eq!(serde_json::to_value(error).unwrap(), "NOTE_EDIT_CONFLICT");
+    }
+
+    #[test]
+    fn guarded_revision_restore_snapshots_the_latest_saved_edit() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().to_path_buf()).unwrap();
+        let initial = db.create_note("Original").unwrap();
+        let revision_id = db.list_revisions(&initial.id).unwrap()[0].id;
+        let restore = |hash: &str| db.restore_revision_if_current(&initial.id, revision_id, hash);
+        let unchanged = restore(&initial.content_hash).unwrap();
+        assert_eq!(unchanged.sync_version, initial.sync_version);
+        assert_eq!(db.list_revisions(&initial.id).unwrap().len(), 1);
+
+        for content in ["Original, edited", ""] {
+            let revision_count = db.list_revisions(&initial.id).unwrap().len();
+            let latest = db
+                .update_note_if_current(&initial.id, content, &initial.content_hash)
+                .unwrap();
+            let error = restore(&initial.content_hash).unwrap_err();
+            assert_eq!(serde_json::to_value(error).unwrap(), "NOTE_EDIT_CONFLICT");
+            assert_eq!(db.get_note(&initial.id).unwrap().content_md, content);
+            assert_eq!(
+                db.list_revisions(&initial.id).unwrap().len(),
+                revision_count
+            );
+
+            let restored = restore(&latest.content_hash).unwrap();
+            assert_eq!(restored.content_md, initial.content_md);
+            assert_eq!(restored.content_hash, initial.content_hash);
+            assert_eq!(restored.sync_version, latest.sync_version + 1);
+            let revisions = db.list_revisions(&initial.id).unwrap();
+            assert_eq!(revisions[0].content_md, content);
+            assert_eq!(revisions[0].content_hash, latest.content_hash);
+        }
+
+        db.soft_delete_note(&initial.id).unwrap();
+        let error = restore(&initial.content_hash).unwrap_err();
+        assert_eq!(serde_json::to_value(error).unwrap(), "NOTE_EDIT_CONFLICT");
+        db.permanent_delete_note(&initial.id).unwrap();
+        let error = restore(&initial.content_hash).unwrap_err();
+        assert_eq!(serde_json::to_value(error).unwrap(), "NOTE_EDIT_CONFLICT");
+    }
+
+    #[test]
+    fn permanent_delete_only_purges_notes_still_in_trash() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().to_path_buf()).unwrap();
+        let note = db.create_note("Indexed #retained").unwrap();
+        assert!(db.permanent_delete_note(&note.id).is_err());
+        db.soft_delete_note(&note.id).unwrap();
+        db.restore_note(&note.id).unwrap();
+        assert!(db.permanent_delete_note(&note.id).is_err());
+        assert_eq!(db.get_note(&note.id).unwrap().tags, ["retained"]);
+        assert_eq!(db.search_notes("Indexed", 10).unwrap()[0].id, note.id);
+        db.soft_delete_note(&note.id).unwrap();
+        db.permanent_delete_note(&note.id).unwrap();
+        assert!(db.get_note(&note.id).is_err());
+        assert!(db.list_revisions(&note.id).unwrap().is_empty());
+        let conn = db.conn.lock().unwrap();
+        assert!(!conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM notes_fts WHERE note_id = ?1)",
+                [&note.id],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+    }
 
     #[test]
     fn full_note_lifecycle_tags_todos_revisions_and_trash() {
@@ -726,16 +765,21 @@ mod tests {
         assert!(refreshed.tags.contains(&"项目/架构".to_string()));
 
         // Update substantially to create a second revision and restore first revision
-        let long_addition = format!("{}\n\n这是一段新增的足够长的架构推演内容，用来验证自动快照机制是否可靠生效。", refreshed.content_md);
-        db.update_note(&created.id, &long_addition).unwrap();
+        let long_addition = format!(
+            "{}\n\n这是一段新增的足够长的架构推演内容，用来验证自动快照机制是否可靠生效。",
+            refreshed.content_md
+        );
+        let edited = db.update_note(&created.id, &long_addition).unwrap();
         let revs = db.list_revisions(&created.id).unwrap();
         assert!(revs.len() >= 2);
 
         let oldest = revs.last().unwrap();
-        let restored = db.restore_revision(&created.id, oldest.id).unwrap();
+        let restored = db
+            .restore_revision_if_current(&created.id, oldest.id, &edited.content_hash)
+            .unwrap();
         assert_eq!(restored.content_md, created.content_md);
 
-        // Soft delete -> trash -> restore -> permanent delete
+        // Soft delete -> trash -> restore -> soft delete -> permanent delete
         db.soft_delete_note(&created.id).unwrap();
         assert_eq!(db.get_sidebar_counts().unwrap().trash, 1);
         assert_eq!(db.get_sidebar_counts().unwrap().all, 0);
@@ -743,6 +787,7 @@ mod tests {
         db.restore_note(&created.id).unwrap();
         assert_eq!(db.get_sidebar_counts().unwrap().all, 1);
 
+        db.soft_delete_note(&created.id).unwrap();
         db.permanent_delete_note(&created.id).unwrap();
         assert_eq!(db.get_sidebar_counts().unwrap().all, 0);
         assert!(db.list_tags_with_counts().unwrap().is_empty());

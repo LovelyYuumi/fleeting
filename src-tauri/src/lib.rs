@@ -5,13 +5,14 @@ mod error;
 mod models;
 mod parser;
 mod port;
+mod updater;
 mod windows;
 
 use crate::db::Database;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent, RESTART_EXIT_CODE};
 use tauri_plugin_autostart::MacosLauncher;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -27,11 +28,13 @@ pub fn run() {
             let _ = windows::show_main_window(app, None);
         }))
         .setup(|app| {
+            updater::init(app.handle())?;
             let data_dir = app
                 .path()
                 .app_data_dir()
                 .expect("Failed to resolve app data directory");
-            let database = Database::open(data_dir).expect("Failed to initialize Fleeting database");
+            let database =
+                Database::open(data_dir).expect("Failed to initialize Fleeting database");
             let settings = database.get_settings().unwrap_or_default();
             app.manage(database);
 
@@ -80,7 +83,7 @@ pub fn run() {
                     "open_main" => {
                         let _ = windows::show_main_window(app, None);
                     }
-                    "quit" => {
+                    "quit" if !app.state::<updater::UpdateState>().fenced() => {
                         app.exit(0);
                     }
                     _ => {}
@@ -114,16 +117,27 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let label = window.label();
-                if label == "main" || label == "quick" {
-                    api.prevent_close();
-                    let _ = window.hide();
+            let update = window.try_state::<updater::UpdateState>();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if update.is_some_and(|state| state.fenced()) {
+                        api.prevent_close();
+                    } else if matches!(window.label(), "main" | "quick") {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
+                WindowEvent::Destroyed => {
+                    if let Some(update) = update {
+                        update.window_destroyed(window.label());
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
+            commands::write_editor_clipboard,
             commands::create_note,
             commands::get_note,
             commands::update_note,
@@ -156,7 +170,21 @@ pub fn run() {
             commands::export_all_markdown_zip,
             commands::import_markdown_files,
             commands::open_data_folder,
+            updater::check_app_update,
+            updater::install_app_update,
+            updater::confirm_update_ready,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Fleeting application");
+        .build(tauri::generate_context!())
+        .expect("error while building Fleeting application")
+        .run(|app, event| {
+            if let RunEvent::ExitRequested { code, api, .. } = event {
+                if code != Some(RESTART_EXIT_CODE)
+                    && app
+                        .try_state::<updater::UpdateState>()
+                        .is_some_and(|state| state.fenced())
+                {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

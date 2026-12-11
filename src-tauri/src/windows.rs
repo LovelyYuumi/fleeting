@@ -1,4 +1,5 @@
 use crate::error::{AppError, AppResult};
+use crate::updater::{UpdateState, UPDATE_PENDING_EDITS};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -60,6 +61,10 @@ pub fn show_main_window(app: &AppHandle, note_id: Option<String>) -> AppResult<(
 }
 
 pub fn open_pinned_note_window(app: &AppHandle, note_id: &str) -> AppResult<()> {
+    let update = app.state::<UpdateState>();
+    let _operation = update
+        .begin_pin_operation()
+        .ok_or_else(|| AppError::Runtime(UPDATE_PENDING_EDITS.into()))?;
     let label = format!("pin-{}", note_id);
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.unminimize();
@@ -87,6 +92,10 @@ pub fn open_pinned_note_window(app: &AppHandle, note_id: &str) -> AppResult<()> 
 }
 
 pub fn close_pinned_note_window(app: &AppHandle, note_id: &str) -> AppResult<()> {
+    let update = app.state::<UpdateState>();
+    let _operation = update
+        .begin_pin_operation()
+        .ok_or_else(|| AppError::Runtime(UPDATE_PENDING_EDITS.into()))?;
     let label = format!("pin-{}", note_id);
     if let Some(win) = app.get_webview_window(&label) {
         win.close().map_err(|e| AppError::Runtime(e.to_string()))?;
