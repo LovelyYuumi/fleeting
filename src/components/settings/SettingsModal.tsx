@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, FolderOpen, RotateCcw, Upload, X } from "lucide-react";
+import { Archive, BookOpen, FolderOpen, RotateCcw, Upload, X } from "lucide-react";
 import { ThemePicker } from "@/components/appearance/ThemePicker";
 import { AppUpdateSettings } from "@/components/update/AppUpdateNotice";
 import type { AppUpdateController } from "@/lib/appUpdate";
@@ -16,6 +16,7 @@ interface SettingsModalProps {
   onClose: () => void;
   onNotesImported: (count: number) => void;
   onExportSuccess: (msg: string) => void;
+  onReplayOnboarding: () => Promise<void>;
 }
 
 export function SettingsModal({
@@ -24,6 +25,7 @@ export function SettingsModal({
   onClose,
   onNotesImported,
   onExportSuccess,
+  onReplayOnboarding,
 }: SettingsModalProps) {
   const { settings, appInfo, patchSettings } = useSettingsStore();
   const language = settings.language;
@@ -37,6 +39,8 @@ export function SettingsModal({
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [themeSaveFailed, setThemeSaveFailed] = useState(false);
+  const [replayingOnboarding, setReplayingOnboarding] = useState(false);
+  const [replayFailed, setReplayFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const appearanceRequest = useRef(0);
 
@@ -46,6 +50,7 @@ export function SettingsModal({
     setExportError(null);
     appearanceRequest.current += 1;
     setThemeSaveFailed(false);
+    setReplayFailed(false);
     onClose();
   });
 
@@ -136,6 +141,19 @@ export function SettingsModal({
       await patchSettings(partial);
     } catch {
       if (request === appearanceRequest.current) setThemeSaveFailed(true);
+    }
+  };
+
+  const handleReplayOnboarding = async () => {
+    if (replayingOnboarding) return;
+    setReplayFailed(false);
+    setReplayingOnboarding(true);
+    try {
+      await onReplayOnboarding();
+    } catch {
+      if (dialogRef.current?.open) setReplayFailed(true);
+    } finally {
+      setReplayingOnboarding(false);
     }
   };
 
@@ -327,6 +345,20 @@ export function SettingsModal({
                 />
               </label>
             </SettingRow>
+            <button
+              type="button"
+              aria-disabled={replayingOnboarding}
+              onClick={() => void handleReplayOnboarding()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-2.5 py-1.5 text-[12px] font-medium hover:bg-[var(--bg-hover)] aria-disabled:opacity-50"
+            >
+              <BookOpen size={13} aria-hidden="true" />
+              {t("settings.replayOnboarding")}
+            </button>
+            {replayFailed && (
+              <p role="alert" className="text-[12px] text-[var(--danger)]">
+                {t("settings.replayOnboardingFailed")}
+              </p>
+            )}
           </Section>
 
           <Section title={t("update.title")}>

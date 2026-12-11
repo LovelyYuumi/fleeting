@@ -83,6 +83,10 @@ Download the prebuilt installer from the [Releases page](https://github.com/Love
   1. Download `Fleeting_*_x64-setup.exe` (recommended) or `Fleeting_*_x64_en-US.msi`.
   2. Double-click to install. If Windows SmartScreen prompts, click **More info** → **Run anyway**.
 
+### Choose your look
+
+Open the theme icon at the bottom left, or go to **Settings → Appearance & Typography**. Obsidian Prism, Sakura Glass, Deep Sea Beacon, and Crimson Orbit each have illustrated previews. Turn off **Theme motion** to keep the colors and static art without animation. New installations open a short, skippable welcome guide; replay it anytime from **Settings → System**.
+
 ### In-app updates
 
 Official builds with updates enabled check GitHub Releases on startup and periodically while running. The main window shows a notice when a new version is available. To check manually, open **Settings → Software updates**. Nothing is installed until you choose **Download, install and restart**. If a window cannot save its edits, Fleeting stops the update and keeps your work.

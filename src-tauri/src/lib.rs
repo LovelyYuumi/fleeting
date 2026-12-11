@@ -137,6 +137,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
+            commands::set_onboarding_pending,
             commands::write_editor_clipboard,
             commands::create_note,
             commands::get_note,

@@ -1,0 +1,64 @@
+.theme-popover-trigger {
+  color: var(--text-secondary);
+}
+
+.theme-popover-trigger:has(+ .theme-popover:popover-open) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.theme-popover {
+  --theme-popover-gutter: 8px;
+  --theme-popover-gap: 6px;
+  --theme-popover-width: min(304px, calc(100% - 2 * var(--theme-popover-gutter)));
+
+  /* The top layer escapes the workspace's overflow; fixed offsets use viewport coordinates. */
+  position: fixed;
+  inset: auto;
+  bottom: calc(100% - var(--theme-popover-anchor-top) + var(--theme-popover-gap));
+  left: clamp(
+    var(--theme-popover-gutter),
+    calc(var(--theme-popover-anchor-right) - var(--theme-popover-width)),
+    calc(100% - var(--theme-popover-width) - var(--theme-popover-gutter))
+  );
+  width: var(--theme-popover-width);
+  max-height: max(
+    0px,
+    calc(var(--theme-popover-anchor-top) - var(--theme-popover-gap) - var(--theme-popover-gutter))
+  );
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-float);
+  font-size: 13px;
+}
+
+.theme-popover .theme-picker-base {
+  min-height: 42px;
+  flex-direction: column;
+  gap: 3px;
+  padding-inline: 2px;
+  font-size: 11px;
+  text-align: center;
+}
+
+.theme-popover .theme-picker-swatch {
+  height: 42px;
+}
+
+.theme-popover .theme-picker-caption {
+  min-height: 22px;
+  gap: 3px;
+  padding-inline: 3px;
+}
+
+.theme-popover .theme-picker-motion {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}

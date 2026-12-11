@@ -22,6 +22,7 @@ import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/editor/M
 import { CommandPalette, type CommandActions } from "@/components/command-palette/CommandPalette";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { SettingsModal } from "@/components/settings/SettingsModal";
+import { OnboardingDialog } from "@/components/onboarding/OnboardingDialog";
 import { ShortcutsModal } from "@/components/shortcuts/ShortcutsModal";
 import { NoteSaveStatus } from "@/components/editor-save/NoteSaveStatus";
 import { AppUpdateNotice } from "@/components/update/AppUpdateNotice";
@@ -90,6 +91,8 @@ export function MainWindow() {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const onboardingPresented = useRef(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<
     | { kind: "emptyTrash" }
@@ -99,6 +102,25 @@ export function MainWindow() {
   const [leftWidth, setLeftWidth] = useState(216);
   const [listWidth, setListWidth] = useState(280);
   const [draggingPane, setDraggingPane] = useState<"left" | "list" | null>(null);
+
+  useEffect(() => {
+    if (!appInfo?.needsOnboarding || onboardingPresented.current || settingsOpen ||
+      paletteOpen || shortcutsOpen || confirmState !== null) return;
+    onboardingPresented.current = true;
+    setOnboardingOpen(true);
+  }, [appInfo, settingsOpen, paletteOpen, shortcutsOpen, confirmState]);
+
+  const replayOnboarding = async () => {
+    if (isTauriRuntime()) await api.setOnboardingPending(true);
+    onboardingPresented.current = true;
+    setSettingsOpen(false);
+    setOnboardingOpen(true);
+  };
+
+  const completeOnboarding = async () => {
+    if (isTauriRuntime()) await api.setOnboardingPending(false);
+    setOnboardingOpen(false);
+  };
 
   const startResize = useCallback(
     (pane: "left" | "list", startX: number) => {
@@ -226,7 +248,7 @@ export function MainWindow() {
   // Full keyboard-first shortcut bindings (Blueprint 2.5)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      if (onboardingOpen || e.isComposing) return;
       const mod = isMac() ? e.metaKey : e.ctrlKey;
       const key = e.key.toLowerCase();
 
@@ -363,6 +385,7 @@ export function MainWindow() {
     afterSave,
     exportMarkdown,
     handleCreateNote,
+    onboardingOpen,
     runAction,
     selectAdjacentNote,
     settings.listPaneOpen,
@@ -558,7 +581,10 @@ export function MainWindow() {
               onSelectView={(v) => void runAction(() => setView(v))}
               onSelectTag={(tag) => void runAction(() => setTagFilter(tag))}
               onRenameTag={(oldName, newName) => void runAction(() => renameTag(oldName, newName))}
-              onToggleTheme={commandActions.toggleTheme}
+              theme={settings.theme}
+              themeMotion={settings.themeMotion}
+              onThemeChange={(theme) => patchSettings({ theme })}
+              onThemeMotionChange={(themeMotion) => patchSettings({ themeMotion })}
               onOpenSettings={() => setSettingsOpen(true)}
               onOpenShortcuts={() => setShortcutsOpen(true)}
             />
@@ -821,6 +847,7 @@ export function MainWindow() {
         update={update}
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        onReplayOnboarding={replayOnboarding}
         onNotesImported={(count) => {
           void refreshAll();
           showToast(t("settings.importSuccess", { count }));
@@ -829,6 +856,12 @@ export function MainWindow() {
       />
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <OnboardingDialog
+        open={onboardingOpen}
+        settings={settings}
+        onAppearanceChange={patchSettings}
+        onComplete={completeOnboarding}
+      />
     </div>
   );
 }

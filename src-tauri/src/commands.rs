@@ -71,7 +71,22 @@ pub fn get_app_info(db: State<'_, Database>) -> AppResult<AppInfo> {
         data_dir: db.data_dir.to_string_lossy().to_string(),
         attachments_dir: db.attachments_dir.to_string_lossy().to_string(),
         platform: platform.to_string(),
+        needs_onboarding: db.needs_onboarding()?,
     })
+}
+
+#[tauri::command]
+pub fn set_onboarding_pending(
+    window: WebviewWindow,
+    db: State<'_, Database>,
+    pending: bool,
+) -> AppResult<()> {
+    if window.label() != "main" {
+        return Err(AppError::Runtime(
+            "Only the main window can change onboarding state".into(),
+        ));
+    }
+    db.set_onboarding_pending(pending)
 }
 
 #[tauri::command]

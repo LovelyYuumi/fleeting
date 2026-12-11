@@ -143,6 +143,8 @@
     "resetDefault": "Reset",
     "system": "System",
     "autostart": "Launch at login (quietly in tray)",
+    "replayOnboarding": "Restart the welcome guide",
+    "replayOnboardingFailed": "Couldn't reopen the guide. Try again.",
     "data": "Import & Export",
     "dataDir": "Local Data Folder",
     "openFolder": "Open Folder",
@@ -152,6 +154,23 @@
     "exportSuccess": "Exported {count} notes and {assets} attachments",
     "exportFailed": "Export failed: {reason}",
     "shortcutError": "Failed to register shortcut (may conflict with another app)"
+  },
+  "onboarding": {
+    "step": "Step {step} of {total}",
+    "appearanceTitle": "Welcome to Fleeting. Pick a theme you like.",
+    "appearanceDescription": "Try out a few looks. You can switch anytime from the bottom-left corner.",
+    "tipsTitle": "Three ways to get started",
+    "quickCaptureDescription": "Use the global shortcut to jot down an idea without leaving what you're doing.",
+    "searchTitle": "Find a note again",
+    "searchDescription": "Open search in the main window and enter a title or a keyword you remember.",
+    "noteTitle": "Organize ideas with tags and tasks",
+    "noteDescription": "Add a #tag to group notes, or use Markdown to make a task you can check off.",
+    "noteExample": "#ideas/weekend\n- [ ] Write an opening line for this idea",
+    "skip": "Skip guide",
+    "back": "Back",
+    "next": "Continue",
+    "finish": "Start using Fleeting",
+    "completeFailed": "Couldn't save your progress. Try again."
   },
   "update": {
     "title": "Software updates",

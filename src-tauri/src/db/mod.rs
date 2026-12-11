@@ -7,6 +7,8 @@ use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+const INITIALIZED_KEY: &str = "initialized";
+
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -27,7 +29,14 @@ impl Database {
             attachments_dir,
         };
         db.init_schema()?;
-        db.seed_welcome_note_if_needed()?;
+        // Check user data before the welcome note and its marker create it.
+        let fresh_install = db.is_fresh_install()?;
+        db.initialize_onboarding(fresh_install)?;
+        if fresh_install {
+            db.seed_welcome_note()?;
+        }
+        // Also mark legacy installs so removing their last note cannot trigger seeding.
+        db.mark_initialized()?;
         Ok(db)
     }
 
@@ -42,6 +51,7 @@ impl Database {
             attachments_dir,
         };
         db.init_schema()?;
+        db.initialize_onboarding(true)?;
         Ok(db)
     }
 
@@ -136,19 +146,7 @@ impl Database {
         Ok(())
     }
 
-    fn seed_welcome_note_if_needed(&self) -> AppResult<()> {
-        let already_init: bool = {
-            let conn = self.conn.lock().unwrap();
-            conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM app_settings WHERE key = 'initialized')",
-                [],
-                |row| row.get(0),
-            )?
-        };
-        if already_init {
-            return Ok(());
-        }
-
+    fn seed_welcome_note(&self) -> AppResult<()> {
         let welcome_md = r#"# 欢迎使用 Fleeting（闪念）
 
 把一闪而过的想法，温柔而迅速地留下来。
@@ -173,13 +171,143 @@ impl Database {
 "#;
         let note = self.create_note(welcome_md)?;
         self.toggle_pin_note(&note.id, Some(true))?;
+        Ok(())
+    }
 
+    fn mark_initialized(&self) -> AppResult<()> {
         let conn = self.conn.lock().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
         conn.execute(
-            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('initialized', 'true', ?1)",
-            rusqlite::params![now],
+            "INSERT INTO app_settings (key, value, updated_at) VALUES (?1, 'true', ?2)
+             ON CONFLICT(key) DO NOTHING",
+            rusqlite::params![INITIALIZED_KEY, now],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::AppSettings;
+    use std::path::Path;
+    use tempfile::tempdir;
+
+    fn legacy_database(data_dir: &Path) -> Database {
+        let db = Database {
+            conn: Mutex::new(Connection::open(data_dir.join("fleeting.db")).unwrap()),
+            data_dir: data_dir.to_path_buf(),
+            attachments_dir: data_dir.join("attachments"),
+        };
+        db.init_schema().unwrap();
+        db
+    }
+
+    #[test]
+    fn onboarding_fresh_install_stays_pending_until_cleared() {
+        let dir = tempdir().unwrap();
+        let open = || Database::open(dir.path().to_path_buf()).unwrap();
+
+        let db = open();
+        assert!(db.needs_onboarding().unwrap());
+        assert_eq!(db.get_sidebar_counts().unwrap().all, 1);
+        drop(db);
+
+        let db = open();
+        assert!(db.needs_onboarding().unwrap());
+        db.set_onboarding_pending(false).unwrap();
+        drop(db);
+
+        let db = open();
+        assert!(!db.needs_onboarding().unwrap());
+        assert_eq!(db.get_sidebar_counts().unwrap().all, 1);
+    }
+
+    #[test]
+    fn onboarding_existing_install_defaults_to_skipped() {
+        for (evidence, sql, trash_count) in [
+            (
+                "initialized marker without settings",
+                "INSERT INTO app_settings VALUES ('initialized', 'true', 0)",
+                0,
+            ),
+            (
+                "trashed note without settings",
+                "INSERT INTO notes (id, created_at, updated_at, deleted_at) VALUES ('legacy', 0, 0, 0)",
+                1,
+            ),
+            (
+                "settings alone",
+                "INSERT INTO app_settings VALUES ('app_settings_json', '{}', 0)",
+                0,
+            ),
+            (
+                "draft alone",
+                "INSERT INTO app_settings VALUES ('quick_capture_draft', 'draft', 0)",
+                0,
+            ),
+        ] {
+            let dir = tempdir().unwrap();
+            let db = legacy_database(dir.path());
+            db.conn.lock().unwrap().execute_batch(sql).unwrap();
+            drop(db);
+
+            let db = Database::open(dir.path().to_path_buf()).unwrap();
+            assert!(!db.needs_onboarding().unwrap(), "{evidence}");
+            let counts = db.get_sidebar_counts().unwrap();
+            assert_eq!(counts.all, 0, "{evidence} must not seed a welcome note");
+            assert_eq!(counts.trash, trash_count, "{evidence}");
+        }
+    }
+
+    #[test]
+    fn onboarding_legacy_install_stays_skipped_after_removing_its_only_note() {
+        let dir = tempdir().unwrap();
+        let db = legacy_database(dir.path());
+        let note = db.create_note("# Existing note").unwrap();
+        drop(db);
+
+        let db = Database::open(dir.path().to_path_buf()).unwrap();
+        assert!(!db.needs_onboarding().unwrap());
+        db.soft_delete_note(&note.id).unwrap();
+        db.permanent_delete_note(&note.id).unwrap();
+        drop(db);
+
+        let db = Database::open(dir.path().to_path_buf()).unwrap();
+        assert!(!db.needs_onboarding().unwrap());
+        assert_eq!(db.get_sidebar_counts().unwrap().all, 0);
+    }
+
+    #[test]
+    fn onboarding_replay_preserves_existing_data() {
+        let dir = tempdir().unwrap();
+        let db = legacy_database(dir.path());
+        let note = db.create_note("# Existing note").unwrap();
+        let settings = AppSettings {
+            theme: "dark".into(),
+            language: "en-US".into(),
+            ..AppSettings::default()
+        };
+        db.update_settings(&settings).unwrap();
+        db.save_draft("Unfinished thought").unwrap();
+        drop(db);
+
+        let db = Database::open(dir.path().to_path_buf()).unwrap();
+        assert!(!db.needs_onboarding().unwrap());
+        db.set_onboarding_pending(true).unwrap();
+        drop(db);
+
+        let db = Database::open(dir.path().to_path_buf()).unwrap();
+        assert!(db.needs_onboarding().unwrap());
+        assert_eq!(db.get_sidebar_counts().unwrap().all, 1);
+        assert_eq!(
+            serde_json::to_value(db.get_note(&note.id).unwrap()).unwrap(),
+            serde_json::to_value(note).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(db.get_settings().unwrap()).unwrap(),
+            serde_json::to_value(settings).unwrap()
+        );
+        assert_eq!(db.get_draft().unwrap(), "Unfinished thought");
     }
 }

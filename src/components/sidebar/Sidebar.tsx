@@ -9,12 +9,12 @@ import {
   Keyboard,
   Pin,
   Settings,
-  SunMoon,
   Trash2,
 } from "lucide-react";
+import { ThemePopover } from "@/components/appearance/ThemePopover";
 import { buildTagTree, type TagTreeNode } from "@/lib/tagTree";
 import { translate } from "@/i18n";
-import type { LanguageCode, SidebarCounts, SmartView, TagCount } from "@/types";
+import type { LanguageCode, SidebarCounts, SmartView, TagCount, ThemePreference } from "@/types";
 
 interface SidebarProps {
   width: number;
@@ -24,10 +24,13 @@ interface SidebarProps {
   activeView: SmartView;
   selectedTag: string | null;
   language: LanguageCode;
+  theme: ThemePreference;
+  themeMotion: boolean;
   onSelectView: (view: SmartView) => void;
   onSelectTag: (tag: string) => void;
   onRenameTag: (oldName: string, newName: string) => void;
-  onToggleTheme: () => void;
+  onThemeChange: (theme: ThemePreference) => Promise<unknown>;
+  onThemeMotionChange: (motion: boolean) => Promise<unknown>;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
 }
@@ -40,10 +43,13 @@ export function Sidebar({
   activeView,
   selectedTag,
   language,
+  theme,
+  themeMotion,
   onSelectView,
   onSelectTag,
   onRenameTag,
-  onToggleTheme,
+  onThemeChange,
+  onThemeMotionChange,
   onOpenSettings,
   onOpenShortcuts,
 }: SidebarProps) {
@@ -268,16 +274,13 @@ export function Sidebar({
         </button>
 
         <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            title={t("command.actionToggleTheme")}
-            aria-label={t("command.actionToggleTheme")}
-            onClick={onToggleTheme}
-            className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            <SunMoon size={14} />
-          </button>
+          <ThemePopover
+            theme={theme}
+            themeMotion={themeMotion}
+            onThemeChange={onThemeChange}
+            onThemeMotionChange={onThemeMotionChange}
+            t={t}
+          />
           <button
             type="button"
             title={`${t("sidebar.shortcuts")} (⌘/)`}

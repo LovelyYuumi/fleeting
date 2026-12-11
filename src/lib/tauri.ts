@@ -87,6 +87,7 @@ export function dehydrateMarkdownAssets(md: string): string {
 
 export const api = {
   getAppInfo: () => invoke<AppInfo>("get_app_info"),
+  setOnboardingPending: (pending: boolean) => invoke<void>("set_onboarding_pending", { pending }),
   writeEditorClipboard: (text: string, html: string | null) =>
     invoke<void>("write_editor_clipboard", { text, html }),
   createNote: (contentMd: string) => invoke<Note>("create_note", { contentMd }),

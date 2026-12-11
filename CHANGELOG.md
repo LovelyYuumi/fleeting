@@ -7,10 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.1] - 2026-12-11
+## [0.2.2] - 2026-12-11
 
 ### Added
-- Four animated themes: Obsidian Prism, Sakura Glass, Deep Sea Beacon, and Crimson Orbit. Settings offers illustrated previews and a motion toggle; the themes respect the OS reduced-motion preference.
+- Four animated themes: Obsidian Prism, Sakura Glass, Deep Sea Beacon, and Crimson Orbit. The sidebar theme button and Settings offer illustrated previews and a motion toggle; the themes respect the OS reduced-motion preference.
+- A skippable first-run guide lets new users choose their theme first. Existing users can replay it from Settings without changing their notes or settings.
 - Signed in-app updates for official macOS and Windows releases, with automatic and manual checks, opt-in installation, and an all-window save check before restart. Users of older versions need one manual upgrade to enable them.
 - Copy a selection as Markdown with `Cmd/Ctrl+Shift+M` or the editor toolbar in Main and Quick Capture.
 
@@ -63,8 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bilingual UI (i18n)** in Simplified Chinese (`zh-CN`) and English (`en-US`).
 - **Open-source engineering**: MIT License, bilingual READMEs, `CONTRIBUTING.md`, `AGENTS.md`, `docs/BLUEPRINT.md`, and GitHub Actions CI & cross-platform release workflows.
 
-[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.2.1...HEAD
-[0.2.1]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.2...v0.2.1
+[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.2...v0.2.2
 [0.1.2]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/LovelyYuumi/fleeting/releases/tag/v0.1.0

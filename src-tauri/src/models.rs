@@ -149,6 +149,7 @@ pub struct AppInfo {
     pub data_dir: String,
     pub attachments_dir: String,
     pub platform: String,
+    pub needs_onboarding: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,8 +178,22 @@ pub struct NotesChangedEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppSettings, NotesChangedEvent};
+    use super::{AppInfo, AppSettings, NotesChangedEvent};
     use serde_json::{json, to_value};
+
+    #[test]
+    fn app_info_serializes_needs_onboarding_as_a_camel_case_boolean() {
+        let info = AppInfo {
+            version: String::new(),
+            data_dir: String::new(),
+            attachments_dir: String::new(),
+            platform: String::new(),
+            needs_onboarding: true,
+        };
+        let encoded = to_value(info).unwrap();
+        assert_eq!(encoded["needsOnboarding"], json!(true));
+        assert!(encoded.get("needs_onboarding").is_none());
+    }
 
     #[test]
     fn legacy_settings_keep_existing_preferences_and_default_to_motion() {

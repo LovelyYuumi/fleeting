@@ -99,6 +99,7 @@ export interface AttachmentInfo {
 
 export interface AppInfo {
   version: string;
+  needsOnboarding: boolean;
   dataDir: string;
   attachmentsDir: string;
   platform: string;

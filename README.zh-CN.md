@@ -82,6 +82,10 @@ irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.
   1. 下载 `Fleeting_*_x64-setup.exe`（推荐）或 `Fleeting_*_x64_en-US.msi`。
   2. 双击运行安装向导；若弹出 Windows SmartScreen 提示，点击「更多信息」→「仍要运行」。
 
+### 选择主题
+
+点击主窗口左下角的主题图标，或打开「设置 → 外观与排版」，即可预览并切换黑曜棱镜、樱雾琉璃、深海信标和赤月天轨。关闭「主题动效」即可保留配色和静态画面。首次使用会看到可跳过的简短引导，也可从「设置 → 系统行为」重新开始。
+
 ### 应用内更新
 
 启用更新的正式版会在启动和运行期间检查 GitHub Releases，有新版时在主窗口提示。也可从「设置 → 软件更新」手动检查。只有点击「下载、安装并重启」才会安装；如果有窗口没能保存，Fleeting 会中止更新并保留编辑。
