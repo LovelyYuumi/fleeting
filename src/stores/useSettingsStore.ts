@@ -1,25 +1,7 @@
 import { create } from "zustand";
 import { api, isTauriRuntime, setAttachmentsDir } from "@/lib/tauri";
-import type { AppInfo, AppSettings, ThemePreference } from "@/types";
-
-const COLOR_SCHEME_STORAGE_KEY = "fleeting-color-scheme";
-
-export function applyThemeToDocument(theme: ThemePreference) {
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
-  const value = theme === "system" ? "light dark" : theme;
-  if (meta) {
-    meta.content = value;
-  }
-  try {
-    if (theme === "system") {
-      localStorage.removeItem(COLOR_SCHEME_STORAGE_KEY);
-    } else {
-      localStorage.setItem(COLOR_SCHEME_STORAGE_KEY, theme);
-    }
-  } catch {
-    // Ignore storage quota / privacy errors
-  }
-}
+import { applyAppearance } from "@/lib/appearance";
+import type { AppInfo, AppSettings } from "@/types";
 
 export function applyFontSizeToDocument(fontSize: number) {
   document.documentElement.style.setProperty("--editor-font-size", `${fontSize}px`);
@@ -27,6 +9,7 @@ export function applyFontSizeToDocument(fontSize: number) {
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "system",
+  themeMotion: true,
   language: "zh-CN",
   fontSize: 15,
   quickCaptureShortcut: "Control+Alt+N",
@@ -59,20 +42,20 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   loadSettings: async () => {
     if (!isTauriRuntime()) {
-      applyThemeToDocument(DEFAULT_SETTINGS.theme);
+      applyAppearance(DEFAULT_SETTINGS.theme, DEFAULT_SETTINGS.themeMotion);
       applyFontSizeToDocument(DEFAULT_SETTINGS.fontSize);
       set({ loaded: true });
       return;
     }
     const [settings, appInfo] = await Promise.all([api.getSettings(), api.getAppInfo()]);
     setAttachmentsDir(appInfo.attachmentsDir);
-    applyThemeToDocument(settings.theme);
+    applyAppearance(settings.theme, settings.themeMotion);
     applyFontSizeToDocument(settings.fontSize);
     set({ settings, appInfo, loaded: true });
   },
 
   applyExternalSettings: (next) => {
-    applyThemeToDocument(next.theme);
+    applyAppearance(next.theme, next.themeMotion);
     applyFontSizeToDocument(next.fontSize);
     set({ settings: next });
   },
@@ -80,7 +63,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   patchSettings: async (partial) => {
     const prev = get().settings;
     const merged: AppSettings = { ...prev, ...partial };
-    applyThemeToDocument(merged.theme);
+    applyAppearance(merged.theme, merged.themeMotion);
     applyFontSizeToDocument(merged.fontSize);
     set({ settings: merged });
 
@@ -91,7 +74,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         return saved;
       } catch (err) {
         // Rollback UI state if backend rejected settings (e.g. conflicting shortcut)
-        applyThemeToDocument(prev.theme);
+        applyAppearance(prev.theme, prev.themeMotion);
         applyFontSizeToDocument(prev.fontSize);
         set({ settings: prev });
         throw err;

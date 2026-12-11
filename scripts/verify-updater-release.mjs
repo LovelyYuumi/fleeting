@@ -220,7 +220,12 @@ function assertNewer(releases, version) {
   }
 }
 
-const releaseNotes = (tag) => `## Fleeting ${tag}
+function releaseNotes(tag) {
+  const heading = `## [${tag.slice(1)}] - `;
+  const section = readFileSync('CHANGELOG.md', 'utf8').split(/\r?\n(?=## \[)/)
+    .find((part) => part.startsWith(heading));
+  const changes = section?.split(/\r?\n/).slice(1).join('\n').trim();
+  return `## Fleeting ${tag}${changes ? `\n\n${changes}` : ''}
 
 ### Quick Install / 一键安装
 
@@ -235,6 +240,7 @@ irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.
 \`\`\`
 
 Or download the installer below (\`.dmg\` for macOS, \`.exe\` / \`.msi\` for Windows).`;
+}
 
 async function main([mode, path]) {
   const env = process.env;

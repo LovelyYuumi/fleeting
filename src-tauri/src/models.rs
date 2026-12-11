@@ -92,8 +92,10 @@ pub struct NoteRevision {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
-    /// "system" | "light" | "dark"
+    /// "system" | "light" | "dark" | "prism" | "sakura" | "sonar" | "eclipse"
     pub theme: String,
+    #[serde(default = "default_theme_motion")]
+    pub theme_motion: bool,
     /// "zh-CN" | "en-US"
     pub language: String,
     /// 14 | 15 | 16 | 17
@@ -108,10 +110,15 @@ pub struct AppSettings {
     pub right_sidebar_open: bool,
 }
 
+fn default_theme_motion() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: "system".to_string(),
+            theme_motion: default_theme_motion(),
             language: "zh-CN".to_string(),
             font_size: 15,
             quick_capture_shortcut: "Control+Alt+N".to_string(),
@@ -170,8 +177,29 @@ pub struct NotesChangedEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::NotesChangedEvent;
+    use super::{AppSettings, NotesChangedEvent};
     use serde_json::{json, to_value};
+
+    #[test]
+    fn legacy_settings_keep_existing_preferences_and_default_to_motion() {
+        let mut legacy = to_value(AppSettings::default()).unwrap();
+        let fields = legacy.as_object_mut().unwrap();
+        fields.remove("themeMotion");
+        fields.insert("theme".into(), json!("dark"));
+        fields.insert("language".into(), json!("en-US"));
+        fields.insert("quickCaptureShortcut".into(), json!("Control+Alt+Q"));
+        let mut settings: AppSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(settings.theme, "dark");
+        assert_eq!(settings.language, "en-US");
+        assert_eq!(settings.quick_capture_shortcut, "Control+Alt+Q");
+        assert!(settings.theme_motion);
+
+        settings.theme = "eclipse".into();
+        settings.theme_motion = false;
+        let encoded = to_value(settings).unwrap();
+        assert_eq!(encoded["theme"], "eclipse");
+        assert_eq!(encoded["themeMotion"], false);
+    }
 
     #[test]
     fn notes_changed_event_serializes_source_window_or_null() {

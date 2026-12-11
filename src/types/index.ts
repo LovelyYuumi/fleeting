@@ -35,7 +35,7 @@ export interface NoteSummary {
 
 export type SmartView = "all" | "pinned" | "todos" | "trash";
 export type SortBy = "updated" | "created";
-export type ThemePreference = "system" | "light" | "dark";
+export type ThemePreference = "system" | "light" | "dark" | "prism" | "sakura" | "sonar" | "eclipse";
 export type LanguageCode = "zh-CN" | "en-US";
 
 export interface NoteFilter {
@@ -77,6 +77,7 @@ export interface NoteRevision {
 
 export interface AppSettings {
   theme: ThemePreference;
+  themeMotion: boolean;
   language: LanguageCode;
   fontSize: number;
   quickCaptureShortcut: string;

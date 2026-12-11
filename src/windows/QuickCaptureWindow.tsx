@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CornerDownLeft, ExternalLink, Eraser, Feather } from "lucide-react";
 import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/editor/MarkdownEditor";
 import { useUpdateParticipation } from "@/components/update/useUpdateParticipation";
+import { ThemeAtmosphere } from "@/components/appearance/ThemeAtmosphere";
 import { api, isTauriRuntime } from "@/lib/tauri";
 import { createDraftWriter, type DraftStatus } from "@/lib/quickDraft";
 import { formatAccelerator } from "@/lib/platform";
@@ -170,7 +171,7 @@ export function QuickCaptureWindow() {
         className="drag-region flex items-center justify-between border-b px-4 py-2.5 select-none"
         style={{
           borderColor: "var(--border-subtle)",
-          background: "var(--bg-sidebar)",
+          background: "var(--bg-titlebar)",
         }}
       >
         <div className="flex items-center gap-2 pointer-events-none">
@@ -230,6 +231,7 @@ export function QuickCaptureWindow() {
 
       {/* Compact Real-Time Markdown Editor */}
       <div className="min-h-0 flex-1">
+        <ThemeAtmosphere />
         <MarkdownEditor
           key={docNumber}
           ref={editorRef}
@@ -248,7 +250,7 @@ export function QuickCaptureWindow() {
               type="button"
               onClick={handleSaveAndClose}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-[12px] font-medium text-white transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-[12px] font-medium text-[var(--on-accent)] transition-colors"
               style={{
                 background: "var(--accent)",
               }}

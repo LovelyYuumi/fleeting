@@ -3,6 +3,7 @@ import { ExternalLink, Pin, X } from "lucide-react";
 import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/editor/MarkdownEditor";
 import { NoteSaveStatus } from "@/components/editor-save/NoteSaveStatus";
 import { useUpdateParticipation } from "@/components/update/useUpdateParticipation";
+import { ThemeAtmosphere } from "@/components/appearance/ThemeAtmosphere";
 import { createNoteSave, errorReason } from "@/lib/noteSave";
 import { api, currentWindowLabel, disposeTauriListeners, isTauriRuntime } from "@/lib/tauri";
 import { useSettingsStore } from "@/stores/useSettingsStore";
@@ -114,7 +115,7 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
         data-tauri-drag-region
         className="drag-region flex items-center justify-between gap-2 border-b px-3 py-2 select-none"
         style={{
-          background: "var(--bg-sidebar)",
+          background: "var(--bg-titlebar)",
           borderColor: "var(--border-subtle)",
         }}
       >
@@ -164,6 +165,7 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
       </header>
 
       <div className="min-h-0 flex-1">
+        <ThemeAtmosphere />
         {note && settingsLoaded ? (
           <MarkdownEditor
             key={editorVersion}

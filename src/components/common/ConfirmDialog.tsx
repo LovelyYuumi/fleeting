@@ -84,9 +84,10 @@ export function ConfirmDialog({
               onConfirm();
               dialogRef.current?.close();
             }}
-            className="rounded-lg px-3.5 py-1.5 text-[13px] font-medium text-white transition-opacity hover:opacity-92"
+            className="rounded-lg px-3.5 py-1.5 text-[13px] font-medium transition-opacity hover:opacity-92"
             style={{
               background: destructive ? "var(--danger)" : "var(--accent)",
+              color: destructive ? "var(--on-danger)" : "var(--on-accent)",
             }}
           >
             {confirmLabel}

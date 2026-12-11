@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, FolderOpen, RotateCcw, Upload, X } from "lucide-react";
+import { ThemePicker } from "@/components/appearance/ThemePicker";
 import { AppUpdateSettings } from "@/components/update/AppUpdateNotice";
 import type { AppUpdateController } from "@/lib/appUpdate";
 import { api, isTauriRuntime } from "@/lib/tauri";
@@ -7,7 +8,7 @@ import { formatAccelerator, keyboardEventToAccelerator } from "@/lib/platform";
 import { useModalDialog } from "@/lib/dialogDismiss";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { translate } from "@/i18n";
-import type { LanguageCode, ThemePreference } from "@/types";
+import type { AppSettings, LanguageCode } from "@/types";
 
 interface SettingsModalProps {
   update: AppUpdateController;
@@ -35,12 +36,16 @@ export function SettingsModal({
   const [recordingField, setRecordingField] = useState<"quick" | "main" | null>(null);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [themeSaveFailed, setThemeSaveFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const appearanceRequest = useRef(0);
 
   useModalDialog(dialogRef, open, () => {
     setRecordingField(null);
     setShortcutError(null);
     setExportError(null);
+    appearanceRequest.current += 1;
+    setThemeSaveFailed(false);
     onClose();
   });
 
@@ -122,11 +127,17 @@ export function SettingsModal({
     }
   };
 
-  const themes: { value: ThemePreference; label: string }[] = [
-    { value: "system", label: t("settings.themeSystem") },
-    { value: "light", label: t("settings.themeLight") },
-    { value: "dark", label: t("settings.themeDark") },
-  ];
+  const handleAppearanceChange = async (
+    partial: Partial<Pick<AppSettings, "theme" | "themeMotion">>
+  ) => {
+    const request = ++appearanceRequest.current;
+    setThemeSaveFailed(false);
+    try {
+      await patchSettings(partial);
+    } catch {
+      if (request === appearanceRequest.current) setThemeSaveFailed(true);
+    }
+  };
 
   const langs: { value: LanguageCode; label: string }[] = [
     { value: "zh-CN", label: "简体中文" },
@@ -168,31 +179,18 @@ export function SettingsModal({
         <div className="fleeting-scroll flex-1 space-y-6 overflow-y-auto px-5 py-4 text-[13px]">
           {/* Appearance */}
           <Section title={t("settings.appearance")}>
-            <SettingRow label={t("settings.theme")}>
-              <div
-                className="inline-flex rounded-lg p-0.5"
-                style={{ background: "var(--bg-sidebar)" }}
-              >
-                {themes.map((opt) => {
-                  const active = settings.theme === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => void patchSettings({ theme: opt.value })}
-                      className="rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors"
-                      style={{
-                        background: active ? "var(--bg-elevated)" : "transparent",
-                        color: active ? "var(--text-primary)" : "var(--text-secondary)",
-                        boxShadow: active ? "var(--shadow-card)" : "none",
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </SettingRow>
+            <ThemePicker
+              theme={settings.theme}
+              motion={settings.themeMotion}
+              onChange={(theme) => void handleAppearanceChange({ theme })}
+              onMotionChange={(themeMotion) => void handleAppearanceChange({ themeMotion })}
+              t={t}
+            />
+            {themeSaveFailed && (
+              <p role="alert" className="text-[12px] text-[var(--danger)]">
+                {t("settings.themeSaveFailed")}
+              </p>
+            )}
 
             <SettingRow label={t("settings.language")}>
               <div
@@ -383,7 +381,7 @@ export function SettingsModal({
                 type="button"
                 disabled={busy}
                 onClick={handleExportZip}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium text-white transition-colors"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium text-[var(--on-accent)] transition-colors"
                 style={{ background: "var(--accent)" }}
               >
                 <Archive size={14} />

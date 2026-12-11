@@ -1,0 +1,278 @@
+.theme-atmosphere {
+  display: none;
+}
+
+:root:is(
+  [data-fleeting-theme="prism"],
+  [data-fleeting-theme="sakura"],
+  [data-fleeting-theme="sonar"],
+  [data-fleeting-theme="eclipse"]
+) {
+  /* Paint above the host surface but behind the editor, controls and popovers. */
+  & :has(> .theme-atmosphere) {
+    position: relative;
+    isolation: isolate;
+  }
+
+  & .theme-atmosphere {
+    display: block;
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: -1;
+    width: min(44%, 410px);
+    overflow: hidden;
+    pointer-events: none;
+    mask-image: linear-gradient(to left, #000 0%, rgb(0 0 0 / 85%) 38%, transparent 100%);
+  }
+
+  & .theme-atmosphere::before,
+  & .theme-atmosphere::after,
+  & .theme-atmosphere__motif,
+  & .theme-atmosphere__motif::before,
+  & .theme-atmosphere__motif::after {
+    position: absolute;
+    pointer-events: none;
+  }
+
+  & :is(a, input[type="range"], .fleeting-editor input[type="checkbox"]):focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+/* Prism: a split beam refracts through an angular slice of obsidian. */
+:root[data-fleeting-theme="prism"] .theme-atmosphere {
+  opacity: 0.64;
+  background: radial-gradient(ellipse at 96% 29%, rgb(90 56 186 / 19%), transparent 64%);
+
+  &::before {
+    content: "";
+    inset: -10% -20% 12% -8%;
+    background:
+      linear-gradient(128deg, transparent 41%, rgb(120 79 253 / 19%) 47%, transparent 52%),
+      linear-gradient(133deg, transparent 45%, rgb(176 143 255 / 30%) 50%, transparent 51%),
+      linear-gradient(137deg, transparent 50%, rgb(110 229 255 / 25%) 53%, transparent 54%),
+      linear-gradient(140deg, transparent 53%, rgb(93 180 229 / 13%) 56%, transparent 62%);
+    transform-origin: 80% 27%;
+    --atmosphere-before: fleeting-prism-spectrum 24s ease-in-out infinite;
+  }
+
+  &::after {
+    content: "";
+    inset: 17% -33% -20% 3%;
+    background:
+      linear-gradient(162deg, transparent 38%, rgb(113 70 222 / 22%) 51%, transparent 51.5%),
+      linear-gradient(156deg, transparent 48%, rgb(95 213 240 / 18%) 55%, transparent 55.5%),
+      linear-gradient(171deg, transparent 45%, rgb(143 106 244 / 12%) 63%, transparent 67%);
+    transform-origin: 74% 32%;
+    --atmosphere-after: fleeting-prism-spectrum 24s -12s ease-in-out infinite;
+  }
+
+  & .theme-atmosphere__motif {
+    top: 9%;
+    right: -8%;
+    width: 70%;
+    height: min(47%, 260px);
+    background:
+      linear-gradient(146deg, transparent 29%, rgb(83 66 143 / 29%) 47%, transparent 48%),
+      linear-gradient(76deg, rgb(144 112 219 / 24%), rgb(13 9 26 / 30%) 44%, rgb(124 212 242 / 24%));
+    clip-path: polygon(24% 0, 100% 23%, 76% 97%, 0 73%);
+  }
+}
+
+/* Sakura Glass: the shadow and edge of a petal, not a particle field. */
+:root[data-fleeting-theme="sakura"] .theme-atmosphere {
+  opacity: 0.82;
+  background:
+    radial-gradient(ellipse at 100% 38%, rgb(222 167 199 / 24%), transparent 61%),
+    radial-gradient(ellipse at 99% 90%, rgb(188 177 228 / 16%), transparent 62%);
+
+  &::before {
+    content: "";
+    inset: -10% -16% 1% -5%;
+    background:
+      radial-gradient(ellipse at 70% 25%, rgb(255 255 255 / 92%) 1%, transparent 44%),
+      linear-gradient(126deg, transparent 38%, rgb(255 255 255 / 83%) 47%, rgb(252 235 246 / 33%) 53%, transparent 66%),
+      linear-gradient(138deg, transparent 46%, rgb(211 221 243 / 29%) 57%, transparent 66%);
+    --atmosphere-before: fleeting-sakura-pearl 23s ease-in-out infinite;
+  }
+
+  &::after {
+    content: "";
+    inset: 15% -15% 8% 14%;
+    background:
+      radial-gradient(ellipse at 83% 43%, rgb(154 65 110 / 13%), transparent 44%),
+      radial-gradient(ellipse at 100% 12%, rgb(185 98 145 / 12%), transparent 49%);
+    --atmosphere-after: fleeting-sakura-pearl 23s -11.5s ease-in-out infinite;
+  }
+
+  & .theme-atmosphere__motif {
+    top: 17%;
+    right: 9%;
+    width: clamp(37px, 33%, 114px);
+    aspect-ratio: 1.9;
+    border-radius: 82% 32% 80% 28% / 78% 54% 68% 36%;
+    background: linear-gradient(160deg, rgb(255 255 255 / 83%), rgb(223 165 197 / 34%) 63%, rgb(183 108 156 / 25%));
+    box-shadow: 3px 9px 16px rgb(127 65 112 / 16%), inset 0 1px rgb(255 255 255 / 86%);
+    transform: rotate(-30deg);
+    --atmosphere-motif: fleeting-sakura-petal 27s ease-in-out infinite;
+
+    &::before,
+    &::after {
+      content: "";
+      width: 90%;
+      height: 88%;
+      border-radius: inherit;
+      background: inherit;
+      box-shadow: inherit;
+    }
+
+    &::before {
+      top: 185%;
+      right: -12%;
+      transform: scale(0.69) rotate(63deg);
+    }
+
+    &::after {
+      top: 122%;
+      right: 67%;
+      transform: scale(0.46) rotate(-61deg);
+    }
+  }
+}
+
+/* Deep Sea Beacon: three range contours with a single expanding pressure wave. */
+:root[data-fleeting-theme="sonar"] .theme-atmosphere {
+  --beacon-top: min(12%, 70px);
+  --beacon-right: -28%;
+  --beacon-size: 111%;
+  opacity: 0.64;
+  background: radial-gradient(ellipse at 100% 42%, rgb(37 126 144 / 22%), transparent 66%);
+
+  &::before,
+  &::after {
+    content: "";
+    top: var(--beacon-top);
+    right: var(--beacon-right);
+    width: var(--beacon-size);
+    aspect-ratio: 1;
+    border-radius: 50%;
+  }
+
+  &::before {
+    background:
+      radial-gradient(circle closest-side, rgb(115 226 223 / 30%) 0 1.5%, rgb(59 199 213 / 16%) 2% 6%, transparent 12%),
+      radial-gradient(circle closest-side, transparent 29%, rgb(109 230 230 / 24%) 29.5% 30%, transparent 31% 58%, rgb(100 222 232 / 21%) 58.5% 59%, transparent 60% 88%, rgb(105 219 228 / 18%) 88.5% 89%, transparent 90%),
+      conic-gradient(from 243deg, transparent 0deg 19deg, rgb(86 228 228 / 16%) 49deg, transparent 49.6deg 360deg);
+    mask-image: radial-gradient(circle closest-side, #000 77%, transparent 100%);
+  }
+
+  &::after {
+    border: 1px solid rgb(141 251 251 / 30%);
+    box-shadow: inset 0 0 17px rgb(61 195 219 / 13%), 0 0 14px rgb(61 195 219 / 19%);
+    transform: scale(0.74);
+    opacity: 0.6;
+    --atmosphere-after: fleeting-sonar-wave 12s linear infinite;
+  }
+
+  & .theme-atmosphere__motif {
+    top: calc(var(--beacon-top) + 8px);
+    right: var(--beacon-right);
+    width: var(--beacon-size);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: repeating-conic-gradient(rgb(133 231 231 / 25%) 0deg 0.7deg, transparent 0.9deg 15deg);
+    mask-image: radial-gradient(circle closest-side, transparent 76%, #000 77% 82%, transparent 83%);
+    transform: rotate(7.5deg);
+  }
+}
+
+/* Crimson Orbit: an umbra, an asymmetric ruby corona and two inclined paths. */
+:root[data-fleeting-theme="eclipse"] .theme-atmosphere {
+  opacity: 0.74;
+  background: radial-gradient(ellipse at 100% 34%, rgb(151 28 57 / 24%), transparent 67%);
+
+  &::before {
+    content: "";
+    top: min(14%, 90px);
+    right: -18%;
+    width: 83%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background:
+      radial-gradient(circle at 54% 44%, #200f18 19%, #1b0b14 38%, rgb(26 11 19) 42%, transparent 43%),
+      radial-gradient(ellipse at 49% 62%, rgb(227 54 99 / 44%) 24%, rgb(201 32 76 / 31%) 40%, rgb(166 20 60 / 11%) 53%, transparent 68%);
+    transform-origin: 58% 45%;
+    --atmosphere-before: fleeting-eclipse-corona 26s ease-in-out infinite;
+  }
+
+  & .theme-atmosphere__motif {
+    top: min(16%, 100px);
+    right: -28%;
+    width: 123%;
+    aspect-ratio: 1.25;
+    transform: rotate(-31deg);
+    --atmosphere-motif: fleeting-eclipse-orbit 32s ease-in-out infinite;
+
+    &::before,
+    &::after {
+      content: "";
+      border-radius: 50%;
+    }
+
+    &::before {
+      inset: 34% 0;
+      border: 1px solid rgb(251 110 148 / 26%);
+      background: radial-gradient(circle at 6.5% 24%, rgb(255 156 181 / 27%) 0 1.5px, transparent 4px);
+    }
+
+    &::after {
+      inset: 24% 7%;
+      border: 1px solid rgb(231 81 122 / 23%);
+      transform: rotate(19deg);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-theme-motion="off"]) {
+    & .theme-atmosphere::before { animation: var(--atmosphere-before, none); }
+    & .theme-atmosphere::after { animation: var(--atmosphere-after, none); }
+    & .theme-atmosphere__motif { animation: var(--atmosphere-motif, none); }
+  }
+}
+
+@media (forced-colors: active) {
+  .theme-atmosphere { visibility: hidden; }
+}
+
+@keyframes fleeting-prism-spectrum {
+  0%, 100% { transform: translateX(-3%) rotate(-5deg); }
+  50% { transform: translateX(4%) rotate(5deg); }
+}
+
+@keyframes fleeting-sakura-pearl {
+  0%, 100% { transform: translate(-3%, 3%) rotate(-4deg); }
+  50% { transform: translate(7%, -3%) rotate(4deg); }
+}
+
+@keyframes fleeting-sakura-petal {
+  0%, 100% { transform: translateY(0) rotate(-30deg); }
+  50% { transform: translateY(15%) rotate(-20deg); }
+}
+
+@keyframes fleeting-sonar-wave {
+  0% { transform: scale(0.18); opacity: 0; }
+  20% { opacity: 0.86; }
+  100% { transform: scale(1.14); opacity: 0; }
+}
+
+@keyframes fleeting-eclipse-corona {
+  0%, 100% { transform: rotate(-7deg); }
+  50% { transform: rotate(7deg); }
+}
+
+@keyframes fleeting-eclipse-orbit {
+  0%, 100% { transform: rotate(-31deg); }
+  50% { transform: rotate(-22deg); }
+}

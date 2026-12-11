@@ -1,0 +1,190 @@
+.theme-picker-option {
+  position: relative;
+  min-width: 0;
+  cursor: pointer;
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
+.theme-picker-option:hover {
+  background: var(--bg-hover);
+}
+
+.theme-picker-option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.theme-picker-option:has(input:focus-visible),
+.theme-picker-motion:has(input:focus-visible) .theme-picker-motion-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.theme-picker-base {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 5px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.theme-picker-base svg,
+.theme-picker-check {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.theme-picker-base:has(input:checked) svg,
+.theme-picker-tile:has(input:checked) .theme-picker-check {
+  color: var(--accent);
+}
+
+.theme-picker-tile {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  padding: 3px;
+  border-radius: var(--radius-md);
+}
+
+.theme-picker-caption {
+  display: flex;
+  min-height: 26px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 5px 1px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.theme-picker-check {
+  visibility: hidden;
+}
+
+.theme-picker-tile:has(input:checked) .theme-picker-check {
+  visibility: visible;
+}
+
+.theme-picker-swatch {
+  position: relative;
+  isolation: isolate;
+  display: block;
+  height: 62px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--preview-background);
+}
+
+.theme-picker-swatch > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.theme-picker-swatch[data-palette="prism"] {
+  --preview-background: radial-gradient(ellipse at 79% 40%, #452a87, transparent 68%), #170f31;
+  --preview-paper: #201940e8;
+  --preview-ink: #dcd1ff;
+}
+
+.theme-picker-swatch[data-palette="sakura"] {
+  --preview-background: radial-gradient(ellipse at 67% 23%, #fff9fc, transparent 56%), linear-gradient(120deg, #dfaacb, #f6e1ee 42%, #e99db9);
+  --preview-paper: #fff5fae8;
+  --preview-ink: #8b446a;
+}
+
+.theme-picker-swatch[data-palette="sonar"] {
+  --preview-background: radial-gradient(ellipse at 78% 44%, #136475, transparent 65%), #07252d;
+  --preview-paper: #0a323bea;
+  --preview-ink: #9aeee9;
+}
+
+.theme-picker-swatch[data-palette="eclipse"] {
+  --preview-background: radial-gradient(ellipse at 79% 45%, #ae3d55, transparent 60%), linear-gradient(120deg, #280f21, #521f35);
+  --preview-paper: #321223e8;
+  --preview-ink: #ffd0d2;
+}
+
+.theme-picker-note {
+  position: absolute;
+  bottom: 9px;
+  left: 9px;
+  display: grid;
+  width: min(54px, 38%);
+  gap: 4px;
+  padding: 7px 6px;
+  border: 1px solid color-mix(in srgb, var(--preview-ink) 39%, transparent);
+  border-radius: 5px;
+  background: var(--preview-paper);
+  color: var(--preview-ink);
+}
+
+.theme-picker-note > span {
+  width: 100%;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.36;
+}
+
+.theme-picker-note > span:first-child {
+  width: 51%;
+  height: 3px;
+  opacity: 0.8;
+}
+
+.theme-picker-note > span:last-child {
+  width: 72%;
+}
+
+.theme-picker-motion-track {
+  position: relative;
+  display: block;
+  width: 34px;
+  height: 20px;
+  flex: none;
+  border: 1px solid var(--text-secondary);
+  border-radius: 999px;
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+}
+
+.theme-picker-motion-track::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.theme-picker-motion:has(input:checked) .theme-picker-motion-track {
+  border-color: var(--text-primary);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.theme-picker-motion:has(input:checked) .theme-picker-motion-track::after {
+  right: 3px;
+  left: auto;
+}
+
+@media (forced-colors: active) {
+  .theme-picker-option:has(input:focus-visible),
+  .theme-picker-motion:has(input:focus-visible) .theme-picker-motion-track {
+    outline-color: Highlight;
+  }
+
+  .theme-picker-motion-track::after {
+    border: 1px solid ButtonText;
+  }
+}

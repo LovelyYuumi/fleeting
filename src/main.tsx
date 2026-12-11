@@ -4,6 +4,9 @@ import "./index.css";
 import { MainWindow } from "./windows/MainWindow";
 import { QuickCaptureWindow } from "./windows/QuickCaptureWindow";
 import { PinnedNoteWindow } from "./windows/PinnedNoteWindow";
+import { restoreCachedAppearance } from "./lib/appearance";
+
+restoreCachedAppearance();
 
 function RootRouter() {
   const params = new URLSearchParams(window.location.search);

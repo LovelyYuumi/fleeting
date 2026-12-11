@@ -18,9 +18,12 @@
   --bg-active: light-dark(rgba(35, 32, 28, 0.08), rgba(236, 231, 223, 0.1));
   --bg-code: light-dark(#f2ede6, #24221f);
   --bg-kbd: light-dark(#eee9e1, #2c2a26);
+  --bg-quote: light-dark(rgba(200, 90, 50, 0.035), rgba(224, 122, 82, 0.05));
+  --bg-titlebar: var(--bg-sidebar);
 
   --border-subtle: light-dark(rgba(38, 34, 28, 0.085), rgba(245, 240, 232, 0.085));
   --border-strong: light-dark(rgba(38, 34, 28, 0.15), rgba(245, 240, 232, 0.16));
+  --border-control: var(--border-strong);
 
   --text-primary: light-dark(#23201c, #ece7df);
   --text-secondary: light-dark(#6b645b, #a39b91);
@@ -31,10 +34,13 @@
   --accent-hover: light-dark(#b34d28, #ea8b66);
   --accent-soft: light-dark(rgba(200, 90, 50, 0.11), rgba(224, 122, 82, 0.17));
   --accent-ring: light-dark(rgba(200, 90, 50, 0.28), rgba(224, 122, 82, 0.35));
+  --focus-ring: var(--accent-ring);
+  --on-accent: #fff;
 
   --success: light-dark(#3b7a57, #68b087);
   --danger: light-dark(#c93b3b, #e56b6b);
   --danger-soft: light-dark(rgba(201, 59, 59, 0.1), rgba(229, 107, 107, 0.15));
+  --on-danger: #fff;
 
   /* Shadows */
   --shadow-card: light-dark(

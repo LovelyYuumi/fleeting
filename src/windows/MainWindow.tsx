@@ -25,6 +25,8 @@ import { SettingsModal } from "@/components/settings/SettingsModal";
 import { ShortcutsModal } from "@/components/shortcuts/ShortcutsModal";
 import { NoteSaveStatus } from "@/components/editor-save/NoteSaveStatus";
 import { AppUpdateNotice } from "@/components/update/AppUpdateNotice";
+import { ThemeAtmosphere } from "@/components/appearance/ThemeAtmosphere";
+import { oppositeColorScheme } from "@/lib/appearance";
 import { useAppUpdate } from "@/components/update/useAppUpdate";
 import { useUpdateParticipation } from "@/components/update/useUpdateParticipation";
 import { errorReason } from "@/lib/noteSave";
@@ -380,11 +382,8 @@ export function MainWindow() {
       toggleList: toggleListPane,
       toggleFocus: toggleFocusMode,
       toggleTheme: () => {
-        const isDarkNow =
-          settings.theme === "dark" ||
-          (settings.theme === "system" &&
-            window.matchMedia("(prefers-color-scheme: dark)").matches);
-        void patchSettings({ theme: isDarkNow ? "light" : "dark" });
+        const systemIsDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        void patchSettings({ theme: oppositeColorScheme(settings.theme, systemIsDark) });
       },
       toggleLang: () =>
         void patchSettings({ language: settings.language === "zh-CN" ? "en-US" : "zh-CN" }),
@@ -419,7 +418,7 @@ export function MainWindow() {
         data-tauri-drag-region
         className="drag-region flex h-[44px] shrink-0 items-center justify-between border-b px-3 select-none"
         style={{
-          background: "var(--bg-sidebar)",
+          background: "var(--bg-titlebar)",
           borderColor: "var(--border-subtle)",
           paddingLeft: mac ? "78px" : "12px",
         }}
@@ -498,7 +497,7 @@ export function MainWindow() {
             type="button"
             onClick={() => void handleCreateNote()}
             title={`${t("sidebar.newNote")} (${formatAccelerator("CmdOrCtrl+N")})`}
-            className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium text-white transition-opacity hover:opacity-92"
+            className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium text-[var(--on-accent)] transition-opacity hover:opacity-92"
             style={{ background: "var(--accent)" }}
           >
             <Plus size={14} />
@@ -611,6 +610,7 @@ export function MainWindow() {
 
         {/* Center Editor Canvas */}
         <main className="flex min-w-0 flex-1 flex-col" style={{ background: "var(--bg-canvas)" }}>
+          <ThemeAtmosphere />
           {activeNote ? (
             <>
               {/* Trash notice banner */}
@@ -628,7 +628,7 @@ export function MainWindow() {
                     <button
                       type="button"
                       onClick={() => void runAction(() => restoreNote(activeNote.id))}
-                      className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium text-white"
+                      className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium text-[var(--on-accent)]"
                       style={{ background: "var(--accent)" }}
                     >
                       <RotateCcw size={12} />
@@ -744,7 +744,7 @@ export function MainWindow() {
               <button
                 type="button"
                 onClick={() => void handleCreateNote()}
-                className="mt-5 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[13px] font-medium text-white transition-opacity hover:opacity-92"
+                className="mt-5 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[13px] font-medium text-[var(--on-accent)] transition-opacity hover:opacity-92"
                 style={{ background: "var(--accent)" }}
               >
                 <Plus size={15} />
