@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Check for releases about every three minutes while the main window has focus and hourly in the background. Catch up on return, pause offline and slow down after failures.
 - Reuse known release information when GitHub points to the same version. Updates still require your approval and a verified package.
 
+### Fixed
+- Apply an ad hoc signature to the entire macOS app bundle so local integrity checks cover its resources. This does not provide Apple notarization.
+
 ## [0.3.0] - 2026-12-12
 
 闪念 0.3.0 支持把速记追加到今天或已有笔记。写作时可用 `/` 插入标注和表格，在正文旁查看大纲、历史和笔记信息。代码语言和速记保存位置菜单跟随主题，按 Esc 可单独收起菜单。

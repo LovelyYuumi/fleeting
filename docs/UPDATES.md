@@ -24,7 +24,7 @@
    | Repository secret | `TAURI_SIGNING_PRIVATE_KEY` | `updater.key` 的完整内容（不是本机路径） |
    | Repository secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成私钥时输入的密码 |
 
-   私钥与密码不进仓库、日志或聊天。Tauri 更新签名不同于 Apple Developer ID／公证或 Windows Authenticode；它不会消除 Gatekeeper、SmartScreen 或系统权限提示。
+   私钥与密码不进仓库、日志或聊天。Tauri 更新签名用于验证安装包和版本。v0.3.1 起，CI 还会对整个 macOS 应用执行 ad hoc 签名，便于校验资源完整性。它不提供 Apple Developer ID 身份或公证，Windows 包也未做 Authenticode 签名。系统仍可能显示 Gatekeeper、SmartScreen 或权限提示。
 
 ## 发布和验证
 

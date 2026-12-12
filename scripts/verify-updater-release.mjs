@@ -51,7 +51,7 @@ export function updaterKey(value) {
 export function updaterOverlay(pubkey) {
   updaterKey(pubkey);
   return {
-    bundle: { createUpdaterArtifacts: true },
+    bundle: { createUpdaterArtifacts: true, macOS: { signingIdentity: '-' } },
     plugins: { updater: {
       pubkey,
       endpoints: [endpoint],

@@ -54,7 +54,7 @@ function payloadFixture(index) {
 
 test('overlay pins the stable endpoint, passive mode, and signed versions', () => {
   assert.deepEqual(updaterOverlay(pubkey), {
-    bundle: { createUpdaterArtifacts: true },
+    bundle: { createUpdaterArtifacts: true, macOS: { signingIdentity: '-' } },
     plugins: { updater: {
       pubkey, endpoints: [`${releaseUrl}/latest/download/latest.json`],
       requireSignedVersion: true, windows: { installMode: 'passive' },
