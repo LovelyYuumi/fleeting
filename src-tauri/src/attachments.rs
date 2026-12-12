@@ -102,37 +102,9 @@ impl Database {
     pub fn read_attachment_data_url(&self, filename: &str) -> AppResult<String> {
         let path = self.get_attachment_file_path(filename)?;
         let bytes = std::fs::read(&path)?;
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("png");
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png");
         let mime = mime_for_extension(ext);
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
         Ok(format!("data:{};base64,{}", mime, encoded))
-    }
-
-    pub fn cleanup_orphan_attachments(&self) -> AppResult<usize> {
-        let cutoff = chrono::Utc::now().timestamp_millis() - 3600 * 1000;
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, filename FROM attachments
-             WHERE created_at < ?1
-               AND id NOT IN (SELECT DISTINCT attachment_id FROM note_attachments)",
-        )?;
-        let orphans: Vec<(String, String)> = stmt
-            .query_map(params![cutoff], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(stmt);
-
-        let mut removed = 0;
-        for (id, filename) in orphans {
-            let path = self.attachments_dir.join(&filename);
-            if path.exists() {
-                let _ = std::fs::remove_file(&path);
-            }
-            conn.execute("DELETE FROM attachments WHERE id = ?1", params![id])?;
-            removed += 1;
-        }
-        Ok(removed)
     }
 }

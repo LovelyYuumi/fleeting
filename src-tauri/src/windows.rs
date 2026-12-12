@@ -12,7 +12,8 @@ pub fn toggle_quick_capture(app: &AppHandle) -> AppResult<()> {
     let focused = win.is_focused().unwrap_or(false);
 
     if visible && focused {
-        win.hide().map_err(|e| AppError::Runtime(e.to_string()))?;
+        app.emit_to("quick", "fleeting://request-close", ())
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
     } else {
         let _ = win.center();
         win.show().map_err(|e| AppError::Runtime(e.to_string()))?;
@@ -98,7 +99,8 @@ pub fn close_pinned_note_window(app: &AppHandle, note_id: &str) -> AppResult<()>
         .ok_or_else(|| AppError::Runtime(UPDATE_PENDING_EDITS.into()))?;
     let label = format!("pin-{}", note_id);
     if let Some(win) = app.get_webview_window(&label) {
-        win.close().map_err(|e| AppError::Runtime(e.to_string()))?;
+        win.destroy()
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
     }
     Ok(())
 }
@@ -108,6 +110,13 @@ pub fn register_global_shortcuts(
     quick_shortcut: &str,
     main_shortcut: &str,
 ) -> AppResult<()> {
+    if !quick_shortcut.trim().is_empty()
+        && !main_shortcut.trim().is_empty()
+        && quick_shortcut.trim().parse::<Shortcut>().ok()
+            == main_shortcut.trim().parse::<Shortcut>().ok()
+    {
+        return Err(AppError::InvalidInput("Duplicate shortcuts".into()));
+    }
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 

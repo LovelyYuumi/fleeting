@@ -1,100 +1,95 @@
+import { ThemedSelect } from "@/components/common/ThemedSelect";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CornerDownLeft, ExternalLink, Eraser, Feather } from "lucide-react";
+import { CornerDownLeft, ExternalLink, Eraser, Feather, X } from "lucide-react";
 import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/editor/MarkdownEditor";
 import { useUpdateParticipation } from "@/components/update/useUpdateParticipation";
 import { ThemeAtmosphere } from "@/components/appearance/ThemeAtmosphere";
-import { api, isTauriRuntime } from "@/lib/tauri";
+import { api, disposeTauriListeners, isTauriRuntime } from "@/lib/tauri";
 import { createDraftWriter, type DraftStatus } from "@/lib/quickDraft";
-import { formatAccelerator } from "@/lib/platform";
+import { isDismissKey } from "@/lib/dismissShortcut";
+import { formatAccelerator, isMac } from "@/lib/platform";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { translate } from "@/i18n";
-import type { TagCount } from "@/types";
+import type { CaptureTarget, TagCount, NoteSummary } from "@/types";
 
 export function QuickCaptureWindow() {
   const { settings, loadSettings, applyExternalSettings } = useSettingsStore();
   const language = settings.language;
-  const t = useCallback((k: string) => translate(language, k), [language]);
+  const t = useCallback((k: string, vars?: Record<string, string>) => translate(language, k, vars), [language]);
 
   const editorRef = useRef<MarkdownEditorHandle | null>(null);
+  const [destination, setDestination] = useState("new");
+  const [recent, setRecent] = useState<NoteSummary[]>([]);
+  const target = useRef<CaptureTarget | undefined>(undefined);
   const [content, setContent] = useState("");
   const [docNumber, setDocNumber] = useState(0);
   const [tags, setTags] = useState<TagCount[]>([]);
-  const [savedFlash, setSavedFlash] = useState(false);
+  const [ready, setReady] = useState(!isTauriRuntime());
+  const [retry, setRetry] = useState(0);
+  const [undo, setUndo] = useState("");
+  const [pendingOpen, setPendingOpen] = useState<string | null>(null);
   const [draftStatus, setDraftStatus] = useState<DraftStatus>("saved");
-  const [actionFailed, setActionFailed] = useState(false);
+  const [error, setError] = useState<"quick.draftFailed" | "quick.targetChanged" | "editor.pending" | null>(null);
   const [busy, setBusy] = useState(false);
   const latestContent = useRef("");
-  const edited = useRef(false);
   const busyRef = useRef(false);
-  const submittedContent = useRef<string | null>(null);
+  const requestId = useRef<string | null>(null);
   const [writer] = useState(() => createDraftWriter(
     (md) => isTauriRuntime() ? api.saveDraft(md) : Promise.resolve(),
     setDraftStatus,
   ));
   const isUpdateFrozen = useUpdateParticipation({
     hasPendingWork: () => busyRef.current || (editorRef.current?.hasPendingUpdateWork() ?? false),
-    // An unedited editor may still be loading an existing on-disk draft.
-    flush: async () => !edited.current || writer.flush(latestContent.current),
+    flush: () => writer.flushPending(latestContent.current),
   });
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let cancelled = false;
-    void loadSettings().then(() => Promise.all([api.getDraft(), api.listTagsWithCounts()]))
-      .then(([draft, tagList]) => {
-        if (cancelled) return;
-        setTags(tagList);
-        if (!edited.current) {
-          latestContent.current = draft;
-          setContent(draft);
-        }
-      }).catch(() => { if (!cancelled) setActionFailed(true); });
+    void loadSettings().then(() => api.getDraft()).then((draft) => {
+      if (cancelled) return;
+      latestContent.current = draft;
+      setContent(draft);
+      setReady(true);
+      setError(null);
+    }).catch(() => { if (!cancelled) setError("quick.draftFailed"); });
     return () => { cancelled = true; };
-  }, [loadSettings]);
+  }, [loadSettings, retry]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    let unlistenOpen: (() => void) | undefined;
-    let unlistenSettings: (() => void) | undefined;
-    let unlistenNotes: (() => void) | undefined;
-
-    void api.onQuickCaptureOpened(() => {
-      void api.listTagsWithCounts().then(setTags);
-      setTimeout(() => {
-        if (!isUpdateFrozen()) editorRef.current?.focus("end");
-      }, 30);
-    }).then((fn) => {
-      unlistenOpen = fn;
-    });
-
-    void api.onSettingsChanged((next) => applyExternalSettings(next)).then((fn) => {
-      unlistenSettings = fn;
-    });
-
-    void api.onNotesChanged(() => {
-      void api.listTagsWithCounts().then(setTags);
-    }).then((fn) => {
-      unlistenNotes = fn;
-    });
-
-    return () => {
-      unlistenOpen?.();
-      unlistenSettings?.();
-      unlistenNotes?.();
+    let current = true;
+    const loadTags = () => {
+      void api.listNotes({view:"all", sortBy:"updated"}).then(rows => {
+        if (current) setRecent(rows.slice(0, 10));
+      }).catch(() => {});
+      void api.listTagsWithCounts().then((items) => { if (current) setTags(items); }).catch(() => {});
     };
+    loadTags();
+    const dispose = disposeTauriListeners(
+      api.onQuickCaptureOpened(() => {
+        if (!isUpdateFrozen()) editorRef.current?.focus();
+        loadTags();
+      }),
+      api.onSettingsChanged(applyExternalSettings),
+    );
+    return () => { current = false; dispose(); };
   }, [applyExternalSettings, isUpdateFrozen]);
 
   const handleChange = useCallback((md: string) => {
-    if (busyRef.current) return;
-    edited.current = true;
+    if (!ready || busyRef.current) return;
+    requestId.current = null;
+    setUndo("");
     latestContent.current = md;
     setContent(md);
-    setActionFailed(false);
+    setError(null);
     writer.schedule(md);
-  }, [writer]);
+  }, [writer, ready]);
 
   const resetDraft = useCallback(() => {
-    submittedContent.current = null;
+    requestId.current = null;
+    target.current = undefined;
+    setDestination("new");
     latestContent.current = "";
     setContent("");
     setDocNumber((number) => number + 1);
@@ -102,60 +97,84 @@ export function QuickCaptureWindow() {
 
   const runDraftAction = useCallback(async (action: () => Promise<void>) => {
     if (busyRef.current || isUpdateFrozen()) return;
+    if (editorRef.current?.hasPendingUpdateWork()) {
+      setError("editor.pending");
+      return;
+    }
     busyRef.current = true;
-    edited.current = true;
     setBusy(true);
-    setActionFailed(false);
+    if (ready) setError(null);
     try {
       await action();
-    } catch {
-      setActionFailed(true);
+    } catch (err) {
+      setError(String(err).includes("NOTE_EDIT_CONFLICT") ? "quick.targetChanged" : "quick.draftFailed");
     } finally {
       busyRef.current = false;
       setBusy(false);
     }
-  }, [isUpdateFrozen]);
+  }, [isUpdateFrozen, ready]);
 
-  const handleSaveAndClose = useCallback(() => runDraftAction(async () => {
+  const submit = useCallback((continueWriting: boolean) => runDraftAction(async () => {
     const md = latestContent.current;
-    if (md.trim() && submittedContent.current !== md) {
-      if (!(await writer.flush(md))) return;
-      if (isTauriRuntime()) await api.createNote(md);
-      submittedContent.current = md;
+    if (!ready || !md.trim()) return;
+    if (!requestId.current) {
+      if (!(await writer.flushPending(md))) return;
+      requestId.current = crypto.randomUUID();
     }
-    if (!(await writer.flush(""))) return;
+    const id = isTauriRuntime() ? await api.commitQuickCapture(requestId.current, md, target.current) : "";
     resetDraft();
-    if (md.trim()) {
-      setSavedFlash(true);
-      await new Promise((resolve) => window.setTimeout(resolve, 220));
-      setSavedFlash(false);
+    setUndo("");
+    if (continueWriting && id) {
+      setPendingOpen(id);
+      await api.openMainWindow(id);
+      setPendingOpen(null);
     }
     if (isTauriRuntime()) await api.hideQuickCapture();
-  }), [resetDraft, runDraftAction, writer]);
+  }), [ready, resetDraft, runDraftAction, writer]);
 
   const handleClearDraft = () => runDraftAction(async () => {
-    if (await writer.flush("")) resetDraft();
+    if (ready && await writer.flush("")) {
+      setUndo(latestContent.current);
+      resetDraft();
+    }
   });
 
   const hideWithDraft = useCallback((openMain = false) => runDraftAction(async () => {
     if (!isTauriRuntime()) return;
-    const md = latestContent.current;
-    const alreadySubmitted = submittedContent.current === md;
-    if (!(await writer.flush(alreadySubmitted ? "" : md))) return;
-    if (alreadySubmitted) resetDraft();
-    if (openMain) await api.openMainWindow();
+    // An unacknowledged commit already flushed this revision. Rewriting it could
+    // resurrect a draft cleared by a successful transaction whose reply was lost.
+    if (!(await writer.flushPending(latestContent.current))) return;
+    if (openMain) {
+      await api.openMainWindow(pendingOpen ?? undefined);
+      setPendingOpen(null);
+    }
     await api.hideQuickCapture();
-  }), [resetDraft, runDraftAction, writer]);
+  }), [pendingOpen, runDraftAction, writer]);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented || e.key !== "Escape") return;
-      e.preventDefault();
+    const dispose = isTauriRuntime()
+      ? disposeTauriListeners(api.onCloseRequest(() => void hideWithDraft()))
+      : undefined;
+
+    // Window capture gives tag suggestions first refusal. Document capture also
+    // works when focus has fallen back to body, before ProseMirror consumes Esc.
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && document.querySelector('[role="combobox"][aria-expanded="true"]')) return;
+      if (!isDismissKey(event, isMac()) || document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      event.stopPropagation();
       void hideWithDraft();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", dismiss, true);
+    return () => {
+      document.removeEventListener("keydown", dismiss, true);
+      dispose?.();
+    };
   }, [hideWithDraft]);
+
+  const hasContent = !!content.trim();
+  const closeLabel = t(hasContent ? "quick.keep" : "quick.hide");
+  const issue = error ?? (draftStatus === "error" ? "quick.saveFailed" : null);
 
   return (
     <div
@@ -174,42 +193,59 @@ export function QuickCaptureWindow() {
           background: "var(--bg-titlebar)",
         }}
       >
-        <div className="flex items-center gap-2 pointer-events-none">
+        <div className="flex min-w-0 items-center gap-2 pointer-events-none">
           <span
             className="flex h-5 w-5 items-center justify-center rounded-md"
             style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
           >
             <Feather size={12} />
           </span>
-          <span className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+          <span className="capture-title shrink-0 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
             {t("quick.title")}
           </span>
-          {!savedFlash && (actionFailed || draftStatus === "error") && (
-            <span className="text-[11px]" role="status">· {t("quick.draftFailed")}</span>
-          )}
-          {!savedFlash && !actionFailed && draftStatus !== "error" && content.trim().length > 0 && (
-            <span className="text-[11px]" role="status" style={{ color: "var(--text-muted)" }}>
-              · {t(draftStatus === "saving" ? "editor.saving" : "quick.draftSaved")}
-            </span>
-          )}
-          {savedFlash && (
-            <span
-              className="inline-flex items-center gap-1 text-[11.5px] font-medium"
-              style={{ color: "var(--success)" }}
-            >
-              <Check size={12} />
-              {t("quick.savedFeedback")}
+          {destination === "new" && !issue && hasContent && (
+            <span className="truncate text-xs text-[var(--text-muted)]" role="status">
+              {t(draftStatus === "saving" ? "editor.saving" : "quick.draftSaved")}
             </span>
           )}
         </div>
 
-        <div className="no-drag flex items-center gap-1">
-          {content.trim().length > 0 && (
+        <div className="no-drag flex shrink-0 items-center gap-1">
+          <ThemedSelect label={t("desk.destination")} className="capture-target"
+            disabled={busy || !ready} value={destination}
+            options={[
+              { value: "new", label: t("desk.new") },
+              { value: "daily", label: t("desk.today") },
+              ...(target.current?.kind === "append" && !recent.some(n => n.id === destination)
+                ? [{ value: destination, label: t("quick.missing"), disabled: true }] : []),
+              ...recent.map(n => ({
+                value: n.id,
+                label: t("desk.append") + " · " + (n.title || t("list.untitled")),
+                shortLabel: n.title || t("list.untitled"),
+                detail: n.id.slice(-4),
+              })),
+            ]}
+            onChange={choice => {
+              void runDraftAction(async () => {
+                const next = choice === "new" || choice === "daily" ? null : await api.getNote(choice);
+                if (next?.deletedAt != null) throw new Error("Note deleted");
+                target.current = next ? { kind:"append", id:next.id, hash:next.contentHash } :
+                  choice === "daily" ? { kind: "daily" } : undefined;
+                setDestination(choice);
+                requestId.current = null;
+                editorRef.current?.focus();
+              });
+            }} />
+          {undo && !content && <button type="button" disabled={busy} className="text-xs underline" onClick={() => {
+            handleChange(undo);
+            setDocNumber((number) => number + 1);
+          }}>{t("quick.undo")}</button>}
+          {hasContent && (
             <button
               type="button"
               onClick={handleClearDraft}
               disabled={busy}
-              title={t("quick.clearDraft")}
+              aria-label={t("quick.clearDraft")}
               className="flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-secondary)" }}
             >
@@ -218,38 +254,65 @@ export function QuickCaptureWindow() {
           )}
           <button
             type="button"
-            disabled={busy}
-            onClick={() => void hideWithDraft(true)}
+            disabled={busy || !ready}
+            data-tooltip={hasContent ? t("tips.continue") : undefined}
+            onClick={() => void (hasContent ? submit(true) : hideWithDraft(true))}
             className="flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
           >
             <ExternalLink size={12} />
-            <span>{t("quick.openInMain")}</span>
+            <span>{t(hasContent ? "quick.continue" : "quick.openInMain")}</span>
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            aria-label={closeLabel}
+            aria-keyshortcuts="Escape"
+            data-shortcut="Esc"
+            onClick={() => void hideWithDraft()}
+            className="flex h-8 items-center gap-1 rounded-md px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+          >
+            <kbd className="kbd-pill">Esc</kbd>
+            <X size={16} />
           </button>
         </div>
       </header>
 
+      {issue && (
+        <div role="alert" className="flex items-center justify-between gap-2 px-4 py-1 text-xs text-[var(--danger)]">
+          {t(!ready ? "quick.loadFailed" : issue)}
+          {!ready && <button type="button" className="underline" onClick={() => setRetry((n) => n + 1)}>{t("editor.retryLoad")}</button>}
+          {ready && draftStatus === "error" && (
+            <button type="button" className="underline" onClick={() => void runDraftAction(async () => { await writer.flushPending(latestContent.current); })}>
+              {t("editor.retrySave")}
+            </button>
+          )}
+        </div>
+      )}
       {/* Compact Real-Time Markdown Editor */}
       <div className="min-h-0 flex-1">
         <ThemeAtmosphere />
-        <MarkdownEditor
+        {ready && <MarkdownEditor
           key={docNumber}
           ref={editorRef}
           docKey={`quick-${docNumber}`}
           editable={!busy}
           contentMd={content}
-          placeholder={t("editor.quickPlaceholder")}
+          placeholder={t("editor.quickPlaceholder", { paste: formatAccelerator("CmdOrCtrl+V") })}
           compact
           autoFocus
           availableTags={tags}
           language={language}
           onChange={handleChange}
-          onSubmitShortcut={handleSaveAndClose}
+          onSubmitShortcut={() => void submit(false)}
           footerRight={
             <button
               type="button"
-              onClick={handleSaveAndClose}
-              disabled={busy}
+              onClick={() => void submit(false)}
+              disabled={busy || !hasContent}
+              data-tooltip={t("quick.saveAndClose")}
+              data-shortcut={formatAccelerator("CmdOrCtrl+Enter")}
+              data-hint={!hasContent ? t("tips.writeFirst") : undefined}
               className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-[12px] font-medium text-[var(--on-accent)] transition-colors"
               style={{
                 background: "var(--accent)",
@@ -262,7 +325,7 @@ export function QuickCaptureWindow() {
               </span>
             </button>
           }
-        />
+        />}
       </div>
     </div>
   );

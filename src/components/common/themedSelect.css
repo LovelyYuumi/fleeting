@@ -1,0 +1,65 @@
+.themed-select {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 4px 7px 4px 9px;
+  min-height: 28px;
+  max-width: 116px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--shadow-card);
+}
+.themed-select svg { flex: none; color: var(--text-secondary); }
+.themed-select[aria-expanded=true], .themed-select:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+}
+.themed-select[aria-expanded=true] svg { transform: rotate(180deg); color: inherit; }
+.themed-select[aria-expanded=true]:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 0; }
+.themed-select:disabled { opacity: .55; }
+.themed-select.capture-target { max-width: 148px; }
+@media (max-width: 580px) {
+  .themed-select.capture-target { max-width: 112px; }
+}
+.select-list {
+  position: fixed;
+  z-index: 100;
+  width: 174px;
+  max-width: calc(100vw - 16px);
+  padding: 5px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-card), var(--shadow-float);
+  color: var(--text-primary);
+  font: 450 13px/1.4 var(--font-sans);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  user-select: none;
+  scroll-padding: 5px;
+}
+.select-list.capture-target { width: 312px; }
+.select-list [role=option] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  cursor: default;
+}
+.select-list [role=option] span { flex: 1; }
+.select-list [role=option] small { color: var(--text-secondary); font: 11px var(--font-mono); }
+.select-list [aria-selected=true] { color: var(--accent); font-weight: 600; }
+.select-list [data-active=true] { background: var(--bg-hover); }
+.select-list [aria-selected=true][data-active=true] { background: var(--accent-soft); }
+.select-list [aria-disabled=true] { color: var(--text-muted); opacity: .7; }
+@media (forced-colors: active) {
+  .select-list [data-active=true] { outline: 1px solid Highlight; outline-offset: -1px; }
+}

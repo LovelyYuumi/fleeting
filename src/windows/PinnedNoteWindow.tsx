@@ -53,9 +53,10 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
     }
     return { editor, fetchNote };
   });
-  const saveState = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
+  const saveState = useSyncExternalStore(editor.subscribe, editor.getVisibleSnapshot);
   const { note, editorVersion } = saveState;
   const editorRef = useRef<MarkdownEditorHandle | null>(null);
+  useEffect(() => editor.watchPendingWork(() => editorRef.current?.hasPendingUpdateWork() ?? false), [editor]);
   const isUpdateFrozen = useUpdateParticipation({
     hasPendingWork: () => editorRef.current?.hasPendingUpdateWork() ?? false,
     flush: async () => await editor.flush() && editor.cleanCheckpoint() !== null,
@@ -89,17 +90,27 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
     );
   }, [noteId, fetchNote, fetchTags, applyExternalSettings]);
 
-  const handleChange = useCallback((md: string) => editor.edit(editorVersion, md), [editor, editorVersion]);
+  const handleChange = useCallback((md: () => string) => editor.edit(editorVersion, md), [editor, editorVersion]);
 
   const afterSave = useCallback(async (action: () => Promise<unknown>) => {
     if (!isTauriRuntime() || isUpdateFrozen()) return;
+    if (editorRef.current?.hasPendingUpdateWork()) {
+      setActionError(t("editor.pending"));
+      return;
+    }
     setActionError(null);
     try {
       await editor.runAfterSave(() => isUpdateFrozen() ? undefined : action());
     } catch (error) {
       setActionError(errorReason(error));
     }
-  }, [editor, isUpdateFrozen]);
+  }, [editor, isUpdateFrozen, t]);
+
+  useEffect(() => {
+    if (isTauriRuntime()) return disposeTauriListeners(
+      api.onCloseRequest(() => void afterSave(() => api.closePinnedNote(noteId)))
+    );
+  }, [noteId, afterSave]);
 
   return (
     <div
@@ -135,14 +146,13 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
             min={72}
             max={100}
             value={opacity}
-            title={t("pin.opacity")}
             aria-label={t("pin.opacity")}
+            data-tooltip={t("pin.opacity") + " · " + opacity + "%"}
             onChange={(e) => setOpacity(Number(e.target.value))}
             className="w-12 accent-[var(--accent)] cursor-pointer"
           />
           <button
             type="button"
-            title={t("pin.openInMain")}
             aria-label={t("pin.openInMain")}
             disabled={!note}
             onClick={() => void afterSave(() => api.openMainWindow(noteId))}
@@ -153,7 +163,6 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
           </button>
           <button
             type="button"
-            title={t("pin.close")}
             aria-label={t("pin.close")}
             onClick={() => void afterSave(() => api.closePinnedNote(noteId))}
             className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
@@ -178,7 +187,7 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
             showToolbar={false}
             availableTags={tags}
             language={language}
-            onChange={handleChange}
+            onDraft={handleChange}
           />
         ) : !note && loaded && !loadError ? (
           <p className="px-4 py-3 text-[12px]" role="status">{t("editor.noteUnavailable")}</p>

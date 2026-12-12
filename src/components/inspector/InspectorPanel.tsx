@@ -1,5 +1,7 @@
-import { useMemo, useState } from "react";
+import { api } from "@/lib/tauri";
+import { useEffect, useMemo, useState } from "react";
 import { Clock, Hash, Info, ListTree, RotateCcw } from "lucide-react";
+import { inspectorWidth } from "@/lib/workspaceLayout";
 import { extractOutline } from "@/lib/outline";
 import { formatDateTime, formatRelativeTime } from "@/lib/platform";
 import { translate } from "@/i18n";
@@ -9,7 +11,6 @@ type InspectorTab = "outline" | "revisions" | "info";
 
 interface InspectorPanelProps {
   note: Note | null;
-  revisions: NoteRevision[];
   language: LanguageCode;
   onJumpToHeading: (index: number) => void;
   onRestoreRevision: (revisionId: number) => void;
@@ -18,7 +19,6 @@ interface InspectorPanelProps {
 
 export function InspectorPanel({
   note,
-  revisions,
   language,
   onJumpToHeading,
   onRestoreRevision,
@@ -27,6 +27,34 @@ export function InspectorPanel({
   const t = (k: string) => translate(language, k);
   const [tab, setTab] = useState<InspectorTab>("outline");
   const [previewRevId, setPreviewRevId] = useState<number | null>(null);
+
+  const [revisions, setRevisions] = useState<NoteRevision[]>([]);
+  const [historyError, setHistoryError] = useState(false);
+  useEffect(() => {
+    let current = true;
+    setPreviewRevId(null);
+    setHistoryError(false);
+    setRevisions([]);
+    if (tab === "revisions" && note) {
+      void api.listNoteRevisions(note.id).then((items) => {
+        if (current) setRevisions(items);
+      }).catch(() => { if (current) setHistoryError(true); });
+    }
+    return () => { current = false; };
+  }, [tab, note?.id, note?.contentHash]);
+
+  const [preview, setPreview] = useState<{id: number; text: string | null} | null>(null);
+  useEffect(() => {
+    let current = true;
+    setPreview(null);
+    if (note && previewRevId !== null) {
+      const id = previewRevId;
+      void api.getRevisionContent(note.id, id).then(text => {
+        if (current) setPreview({ id, text });
+      }).catch(() => { if (current) setPreview({ id, text: null }); });
+    }
+    return () => { current = false; };
+  }, [note?.id, previewRevId]);
 
   const headings = useMemo(() => (note ? extractOutline(note.contentMd) : []), [note]);
 
@@ -38,16 +66,18 @@ export function InspectorPanel({
 
   return (
     <aside
-      aria-label="Inspector"
-      className="flex h-full w-[264px] shrink-0 flex-col border-l select-none"
+      aria-label={t("inspector.title")}
+      id="note-inspector"
+      className="flex h-full shrink-0 flex-col border-l select-none"
       style={{
+        width: inspectorWidth,
         background: "var(--bg-sidebar)",
         borderColor: "var(--border-subtle)",
       }}
     >
-      {/* Segmented Tabs — aligned to 42px editor header */}
+      {/* Align with the note actions above the editor. */}
       <div
-        className="flex h-[42px] shrink-0 items-center border-b px-2.5"
+        className="flex h-12 shrink-0 items-center border-b px-2.5"
         style={{ borderColor: "var(--border-subtle)" }}
       >
         <div
@@ -60,8 +90,9 @@ export function InspectorPanel({
               <button
                 key={item.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => setTab(item.id)}
-                className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[12px] font-medium transition-all"
+                className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1 py-1 text-[12px] font-medium transition-all"
                 style={{
                   background: active ? "var(--bg-elevated)" : "transparent",
                   color: active ? "var(--text-primary)" : "var(--text-secondary)",
@@ -109,13 +140,14 @@ export function InspectorPanel({
         ) : tab === "revisions" ? (
           revisions.length === 0 ? (
             <p className="py-8 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-              {t("inspector.noRevisions")}
+              {t(historyError ? "inspector.error" : "inspector.noRevisions")}
             </p>
           ) : (
             <div className="space-y-2">
               {revisions.map((rev, idx) => {
                 const isLatest = idx === 0 && rev.contentHash === note.contentHash;
                 const isExpanded = previewRevId === rev.id;
+                const snapshot = preview?.id === rev.id ? preview.text : undefined;
                 return (
                   <div
                     key={rev.id}
@@ -145,7 +177,7 @@ export function InspectorPanel({
                         >
                           {t("inspector.current")}
                         </span>
-                      ) : (
+                      ) : note.deletedAt === null && isExpanded && typeof snapshot === "string" && (
                         <button
                           type="button"
                           onClick={() => onRestoreRevision(rev.id)}
@@ -157,18 +189,9 @@ export function InspectorPanel({
                         </button>
                       )}
                     </div>
-                    {isExpanded && (
-                      <pre
-                        className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg p-2 text-[11px] leading-relaxed select-text"
-                        style={{
-                          background: "var(--bg-code)",
-                          color: "var(--text-secondary)",
-                          fontFamily: "var(--font-mono)",
-                        }}
-                      >
-                        {rev.contentMd}
-                      </pre>
-                    )}
+                    {isExpanded && (typeof snapshot === "string" ? (
+                      <RevisionPreview current={note.contentMd} snapshot={snapshot} language={language} />
+                    ) : <span role="status">{snapshot === null ? t("inspector.error") : "…"}</span>)}
                   </div>
                 );
               })}
@@ -223,6 +246,33 @@ function InfoRow({ label, value }: { label: string; value: string }) {
       <span className="text-right font-medium tabular-nums" style={{ color: "var(--text-primary)" }}>
         {value}
       </span>
+    </div>
+  );
+}
+
+
+function RevisionPreview({ current, snapshot, language }: { current: string; snapshot: string; language: LanguageCode }) {
+  const [compare, setCompare] = useState(current !== snapshot);
+  const t = (key: string) => translate(language, key);
+  const changes = useMemo(() => {
+    const from = current.split("\n");
+    const to = snapshot.split("\n");
+    let head = 0;
+    while (head < from.length && from[head] === to[head]) head++;
+    let tail = 0;
+    while (tail < Math.min(from.length, to.length) - head && from.at(-tail - 1) === to.at(-tail - 1)) tail++;
+    return [from.slice(head, from.length - tail).join("\n"), to.slice(head, to.length - tail).join("\n")];
+  }, [current, snapshot]);
+  const style = "my-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-code)] p-2 text-xs select-text";
+  return (
+    <div className="mt-2 text-xs">
+      {current !== snapshot && <button type="button" className="mb-2 underline" onClick={() => setCompare(!compare)}>
+        {t(compare ? "inspector.full" : "inspector.compare")}
+      </button>}
+      {compare ? <>
+        <p>{t("inspector.before")}</p><pre className={style}>{changes[0] || "—"}</pre>
+        <p>{t("inspector.after")}</p><pre className={style}>{changes[1] || "—"}</pre>
+      </> : <pre className={style}>{snapshot}</pre>}
     </div>
   );
 }

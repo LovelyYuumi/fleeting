@@ -21,7 +21,6 @@ export function AppUpdateNotice({ update, t }: UpdateProps) {
           <button
             type="button"
             aria-label={t("update.dismiss")}
-            title={t("update.dismiss")}
             onClick={update.dismiss}
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
           >

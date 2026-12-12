@@ -11,7 +11,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "system",
   themeMotion: true,
   language: "zh-CN",
-  fontSize: 15,
+  fontSize: 16,
   quickCaptureShortcut: "Control+Alt+N",
   mainWindowShortcut: "Control+Alt+M",
   autostart: false,
@@ -34,6 +34,12 @@ interface SettingsState {
   toggleFocusMode: () => void;
 }
 
+// Only the main window writes settings. Rebase queued partial changes on the
+// last confirmed values so an unsuccessful hotkey change cannot leak into a later save.
+let confirmed = DEFAULT_SETTINGS;
+let queue: Promise<void> = Promise.resolve();
+const pending: Partial<AppSettings>[] = [];
+
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: DEFAULT_SETTINGS,
   appInfo: null,
@@ -48,6 +54,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       return;
     }
     const [settings, appInfo] = await Promise.all([api.getSettings(), api.getAppInfo()]);
+    confirmed = settings;
     setAttachmentsDir(appInfo.attachmentsDir);
     applyAppearance(settings.theme, settings.themeMotion);
     applyFontSizeToDocument(settings.fontSize);
@@ -60,27 +67,21 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ settings: next });
   },
 
-  patchSettings: async (partial) => {
-    const prev = get().settings;
-    const merged: AppSettings = { ...prev, ...partial };
-    applyAppearance(merged.theme, merged.themeMotion);
-    applyFontSizeToDocument(merged.fontSize);
-    set({ settings: merged });
-
-    if (isTauriRuntime()) {
+  patchSettings: (partial) => {
+    pending.push(partial);
+    get().applyExternalSettings({ ...get().settings, ...partial });
+    const write = queue.then(async () => {
+      const next = { ...confirmed, ...partial };
       try {
-        const saved = await api.updateSettings(merged);
-        set({ settings: saved });
-        return saved;
-      } catch (err) {
-        // Rollback UI state if backend rejected settings (e.g. conflicting shortcut)
-        applyAppearance(prev.theme, prev.themeMotion);
-        applyFontSizeToDocument(prev.fontSize);
-        set({ settings: prev });
-        throw err;
+        confirmed = isTauriRuntime() ? await api.updateSettings(next) : next;
+        return confirmed;
+      } finally {
+        pending.shift();
+        get().applyExternalSettings(Object.assign({}, confirmed, ...pending));
       }
-    }
-    return merged;
+    });
+    queue = write.then(() => {}, () => {});
+    return write;
   },
 
   toggleLeftSidebar: () => {

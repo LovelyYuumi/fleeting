@@ -14,7 +14,6 @@ import Bold from "@tiptap/extension-bold";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import Placeholder from "@tiptap/extension-placeholder";
-import Image from "@tiptap/extension-image";
 import { Markdown } from "@tiptap/markdown";
 import type { EditorView } from "@tiptap/pm/view";
 import {
@@ -27,9 +26,9 @@ import {
   ImagePlus,
   Italic,
   Quote,
-  X,
 } from "lucide-react";
 import {
+  COPY_MARKDOWN_ACCELERATOR,
   handleEditorCopy,
   isCopyMarkdownShortcut,
   serializeMarkdownSelection,
@@ -43,8 +42,13 @@ import {
   isTauriRuntime,
   resolveAssetUrl,
 } from "@/lib/tauri";
+import { ImageTools } from "./ImageTools";
+import { WritingTools } from "./WritingTools";
+import { FindBar } from "./FindBar";
+import { annotations, jumpTo, Reading, updateReading } from "./reading";
+import { MarkdownImage, pastedTable, richFormats, webLink } from "./formatting";
 import { useModalDialog } from "@/lib/dialogDismiss";
-import { isMac } from "@/lib/platform";
+import { formatAccelerator, isMac } from "@/lib/platform";
 import { translate } from "@/i18n";
 import type { LanguageCode, TagCount } from "@/types";
 
@@ -76,7 +80,14 @@ const FleetingFormattingShortcuts = Extension.create({
   },
 });
 
+export interface ReadingPosition { from: number; to: number; scroll: number }
 export interface MarkdownEditorHandle {
+  find: (term?: string) => void;
+  annotations: () => ReturnType<typeof annotations>;
+  jump: (pos: number) => void;
+  task: (ordinal: number, count: number) => boolean;
+  position: () => ReadingPosition | undefined;
+  restore: (position: ReadingPosition) => void;
   focus: (pos?: "start" | "end") => void;
   getMarkdown: () => string;
   setMarkdown: (md: string) => void;
@@ -96,8 +107,10 @@ interface MarkdownEditorProps {
   availableTags?: TagCount[];
   language: LanguageCode;
   autoFocus?: boolean;
-  onChange: (markdown: string) => void;
+  onChange?: (markdown: string) => void;
+  onDraft?: (read: () => string) => void;
   onSubmitShortcut?: () => void;
+  onLink?: (id: string) => void;
   footerRight?: React.ReactNode;
 }
 
@@ -122,15 +135,32 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       language,
       autoFocus = false,
       onChange,
+      onDraft,
       onSubmitShortcut,
+      onLink,
       footerRight,
     },
     ref
   ) {
     const t = useCallback((k: string) => translate(language, k), [language]);
+    const [find, setFind] = useState<{term?: string} | null>(null);
+    const [pen, setPen] = useState(() => {
+      try { return localStorage.getItem("fleeting.pen") === "true"; } catch { return false; }
+    });
+    useEffect(() => {
+      const sync = (e: StorageEvent) => { if (e.key === "fleeting.pen") setPen(e.newValue === "true"); };
+      window.addEventListener("storage", sync);
+      return () => window.removeEventListener("storage", sync);
+    }, []);
+    const linkHandler = useRef(onLink);
+    linkHandler.current = onLink;
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const imagePickerOpen = useRef(false);
     const pendingImages = useRef(0);
+    const [uploading, setUploading] = useState(false);
+    const [imageFailed, setImageFailed] = useState(false);
+    const anchors = useRef(new Set<{ pos: number }>());
+    const imagePos = useRef(0);
     const lightboxRef = useRef<HTMLDialogElement | null>(null);
     const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
     const [copyStatus, setCopyStatus] = useState<
@@ -170,6 +200,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const liveEditor = useRef<Editor | null>(null);
     const lastEmittedMdRef = useRef<string>(contentMd);
     const lastDocKeyRef = useRef<string>(docKey);
+    const onDraftRef = useRef(onDraft);
+    onDraftRef.current = onDraft;
     const onChangeRef = useRef(onChange);
     const onSubmitRef = useRef(onSubmitShortcut);
     onChangeRef.current = onChange;
@@ -187,7 +219,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       if (!tagMenu.active) return [];
       const q = tagMenu.query.toLowerCase();
       return availableTags
-        .filter((tItem) => tItem.name.toLowerCase().includes(q))
+        .filter((tItem) => tItem.count > 0 && tItem.name.toLowerCase() !== q && tItem.name.toLowerCase().includes(q))
         .slice(0, 8);
     }, [availableTags, tagMenu.active, tagMenu.query]);
 
@@ -206,7 +238,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 
     const uploadImage = useCallback(async (file: File, insert: (src: string) => void) => {
       pendingImages.current++;
+      setUploading(true);
+      setImageFailed(false);
       try {
+        if (!file.size || file.size > 25 * 1024 * 1024) throw new Error("Image size");
         if (isTauriRuntime()) {
           const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
           const info = await api.saveImageAttachment(bytes, file.type || "image/png");
@@ -214,35 +249,49 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         } else {
           insert(URL.createObjectURL(file));
         }
-      } catch (error) {
-        console.error("Failed to insert image:", error);
+      } catch {
+        setImageFailed(true);
       } finally {
         pendingImages.current--;
+        if (!pendingImages.current) setUploading(false);
       }
     }, []);
 
-    const insertUploadedImage = (view: EditorView, file: File, alt: string) => uploadImage(file, (src) => {
-      if (view.isDestroyed) return;
-      const node = view.state.schema.nodes.image.create({ src, alt });
-      view.dispatch(view.state.tr.replaceSelectionWith(node));
-    });
+    const insertUploadedImage = async (view: EditorView, file: File, alt: string) => {
+      if (!view.editable) return;
+      const anchor = { pos: view.state.selection.from };
+      anchors.current.add(anchor);
+      try {
+        await uploadImage(file, (src) => {
+          if (view.isDestroyed || !view.editable) throw new Error("Editor unavailable");
+          const node = view.state.schema.nodes.image.create({ src, alt });
+          const tr = view.state.tr.replaceRangeWith(anchor.pos, anchor.pos, node);
+          if (!tr.docChanged) throw new Error("Image position unavailable");
+          view.dispatch(tr);
+        });
+      } finally {
+        anchors.current.delete(anchor);
+      }
+    };
 
     const editor = useEditor({
       extensions: [
         StarterKit.configure({
           bold: false,
           heading: { levels: [1, 2, 3, 4] },
-          codeBlock: { HTMLAttributes: { spellcheck: "false" } },
+          codeBlock: false,
           link: {
             openOnClick: false,
             autolink: true,
           },
         }),
+        Reading,
+        ...richFormats,
         FleetingBold,
         FleetingFormattingShortcuts,
         TaskList,
         TaskItem.configure({ nested: true }),
-        Image.configure({
+        MarkdownImage.configure({
           allowBase64: true,
           inline: false,
         }),
@@ -278,7 +327,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         },
         handleKeyDown(_view, event) {
           // Cmd/Ctrl + Enter submit (Quick Capture)
-          if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && onSubmitRef.current) {
+          if (!event.isComposing && !_view.composing && (event.metaKey || event.ctrlKey) && event.key === "Enter" && onSubmitRef.current) {
             event.preventDefault();
             onSubmitRef.current();
             return true;
@@ -286,6 +335,16 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           return false;
         },
         handlePaste(view, event) {
+          const text = event.clipboardData?.getData("text/plain") ?? "";
+          const ed = liveEditor.current;
+          if (ed && !ed.isActive("codeBlock")) {
+            const href = webLink(text);
+            if (!view.state.selection.empty && href) return ed.commands.setLink({ href });
+            if (!ed.isActive("table") && !event.clipboardData?.getData("text/html")) {
+              const grid = pastedTable(text);
+              if (grid) return ed.commands.insertContent(grid);
+            }
+          }
           const items = event.clipboardData?.items;
           if (!items) return false;
           for (const item of Array.from(items)) {
@@ -310,23 +369,22 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           }
           return true;
         },
-        handleClick(_view, _pos, event) {
-          const target = event.target as HTMLElement | null;
-          if (target && target.tagName === "IMG") {
-            const src = (target as HTMLImageElement).src;
-            if (src) {
-              setLightboxSrc(src);
-              return true;
-            }
-          }
-          return false;
-        },
+      },
+      onTransaction({ transaction }) {
+        for (const anchor of anchors.current) anchor.pos = transaction.mapping.map(anchor.pos, -1);
       },
       onUpdate({ editor: ed }) {
-        const rawMd = ed.getMarkdown();
-        const cleanMd = dehydrateMarkdownAssets(rawMd);
-        lastEmittedMdRef.current = cleanMd;
-        onChangeRef.current(cleanMd);
+        // Capture the immutable document now, serialize only the version that reaches a save.
+        const doc = ed.state.doc;
+        const manager = ed.markdown!;
+        const read = () => dehydrateMarkdownAssets(manager.serialize(doc.toJSON()));
+        if (onDraftRef.current) {
+          onDraftRef.current(read);
+        } else {
+          const md = read();
+          lastEmittedMdRef.current = md;
+          onChangeRef.current?.(md);
+        }
 
         // Detect `#query` right before cursor for tag autocomplete
         const { from } = ed.state.selection;
@@ -349,15 +407,22 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     });
 
     liveEditor.current = editor;
-    const hasCopySelection = useEditorState({
+    const format = useEditorState({
       editor,
-      selector: ({ editor }) => (editor ? !editor.state.selection.empty : false),
+      selector: ({ editor }) => editor && ({
+        selection: !editor.state.selection.empty,
+        heading: editor.isActive("heading", { level: 2 }),
+        bold: editor.isActive("bold"), italic: editor.isActive("italic"),
+        taskList: editor.isActive("taskList"), blockquote: editor.isActive("blockquote"),
+        codeBlock: editor.isActive("codeBlock"),
+      }),
     });
+    const hasCopySelection = format?.selection;
 
     // Update editable prop dynamically (e.g. Trash notes are read-only)
     useEffect(() => {
       if (editor && editor.isEditable !== editable) {
-        editor.setEditable(editable);
+        editor.setEditable(editable, false);
       }
     }, [editor, editable]);
 
@@ -394,11 +459,16 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       [editor, tagMenu.from, tagMenu.to]
     );
 
+    useEffect(() => {
+      if (tagMenu.active) editor?.view.dom.closest(".fleeting-editor")?.parentElement
+        ?.querySelector("[data-tag-menu] [data-current=true]")?.scrollIntoView({ block: "nearest" });
+    }, [editor, tagMenu.active, tagMenu.selectedIndex]);
+
     // Handle keyboard navigation when tag autocomplete popup is open
     useEffect(() => {
       if (!tagMenu.active || filteredTags.length === 0) return;
       const onKeyDown = (e: KeyboardEvent) => {
-        if (e.isComposing) return;
+        if (e.isComposing || e.keyCode === 229 || editor?.view.composing || !editor?.isFocused || document.querySelector("dialog[open]")) return;
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setTagMenu((prev) => ({
@@ -425,13 +495,40 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       };
       window.addEventListener("keydown", onKeyDown, true);
       return () => window.removeEventListener("keydown", onKeyDown, true);
-    }, [tagMenu.active, tagMenu.selectedIndex, filteredTags, applyTagSuggestion]);
+    }, [editor, tagMenu.active, tagMenu.selectedIndex, filteredTags, applyTagSuggestion]);
 
     useImperativeHandle(
       ref,
       () => ({
-        focus(pos = "end") {
-          editor?.commands.focus(pos);
+        find(term?: string) { setFind({ term }); },
+        annotations() { return editor ? annotations(editor.state.doc) : []; },
+        jump(pos) { if (editor) { setFind(null); jumpTo(editor, pos); } },
+        task(ordinal, count) {
+          if (!editor) return false;
+          setFind(null);
+          updateReading(editor, { folded: [], term: "" });
+          const rows = editor.view.dom.querySelectorAll('li[data-checked="false"]');
+          const row = rows[ordinal];
+          if (!row || rows.length !== count) return false;
+          row.scrollIntoView({ block: "center" });
+          if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            row.animate([{ backgroundColor: "var(--accent-soft)" }, { backgroundColor: "transparent" }], 1800);
+          }
+          return true;
+        },
+        position() {
+          if (!editor || editor.isDestroyed) return;
+          const { from, to } = editor.state.selection;
+          return { from, to, scroll: editor.view.dom.closest(".fleeting-editor")?.scrollTop ?? 0 };
+        },
+        restore(pos) {
+          if (!editor || editor.isDestroyed) return;
+          editor.commands.setTextSelection({ from: pos.from, to: pos.to });
+          const scroller = editor.view.dom.closest(".fleeting-editor");
+          if (scroller) scroller.scrollTop = pos.scroll;
+        },
+        focus(pos) {
+          editor?.commands.focus(pos, { scrollIntoView: pos !== undefined });
         },
         getMarkdown() {
           if (!editor) return "";
@@ -450,8 +547,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         },
         scrollToHeading(headingIndex: number) {
           if (!editor) return;
+          setFind(null);
+          updateReading(editor, { folded: [], term: "" });
           const dom = editor.view.dom;
-          const headings = dom.querySelectorAll("h1, h2, h3, h4");
+          const headings = dom.querySelectorAll(":scope > :is(h1, h2, h3, h4)");
           const target = headings[headingIndex];
           if (target) {
             target.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -466,14 +565,29 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       const file = e.target.files?.[0];
       e.target.value = "";
       if (!file || !editor) return;
-      void uploadImage(file, (src) => {
-        if (!editor.isDestroyed) editor.chain().focus().setImage({ src, alt: file.name }).run();
-      });
+      editor.view.focus();
+      void insertUploadedImage(editor.view, file, file.name);
     };
 
     return (
-      <div className="relative flex flex-col h-full min-h-0">
+      <div className={`relative flex flex-col h-full min-h-0 ${compact ? "" : "workspace-editor"}`}>
+        {find && editor && <FindBar request={find} editor={editor} t={t} onClose={() => setFind(null)} />}
         <div
+          data-pen={pen}
+          onClickCapture={e => {
+            if (!editor || !(e.target instanceof Element)) return;
+            const target = e.target;
+            const id = target.closest("a")?.getAttribute("href")?.match(/^\.\/note-([a-f0-9-]{36})\.md$/i)?.[1];
+            if (id) {
+              e.preventDefault();
+              if (linkHandler.current) linkHandler.current(id);
+              else if (isTauriRuntime()) void api.openMainWindow(id);
+            } else if (target instanceof HTMLImageElement && target.parentNode) {
+              imagePos.current = editor.view.posAtDOM(target.parentNode,
+                Array.from(target.parentNode.childNodes).indexOf(target));
+              setLightboxSrc(target.getAttribute("src"));
+            }
+          }}
           className={`fleeting-editor fleeting-scroll flex-1 min-h-0 overflow-y-auto ${
             compact ? "fleeting-editor--compact px-4 py-3" : "px-8 py-6"
           }`}
@@ -483,7 +597,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
             }
           }}
         >
-          <div className={compact ? "w-full" : "mx-auto w-full max-w-[720px] pb-16"}>
+          <div className={compact ? "w-full" : "mx-auto w-full max-w-[660px] pb-16"}>
             <EditorContent editor={editor} />
           </div>
         </div>
@@ -491,7 +605,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         {/* Live #tag autocomplete popover */}
         {tagMenu.active && filteredTags.length > 0 && editable && (
           <div
-            className="absolute left-6 bottom-12 z-30 w-60 rounded-xl border p-1.5 shadow-lg"
+            data-tag-menu className="absolute left-6 bottom-12 z-30 w-60 max-h-[55vh] overflow-auto rounded-xl border p-1.5 shadow-lg"
             style={{
               background: "var(--bg-elevated)",
               borderColor: "var(--border-strong)",
@@ -505,10 +619,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
               <button
                 key={tag.name}
                 type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  applyTagSuggestion(tag.name);
-                }}
+                data-current={idx === tagMenu.selectedIndex}
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => applyTagSuggestion(tag.name)}
                 className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
                 style={{
                   background:
@@ -526,60 +639,77 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           </div>
         )}
 
+        {uploading && <span role="status" className="px-4 py-2 text-xs">{t("editor.pending")}</span>}
+        {imageFailed && <button type="button" role="alert" className="px-4 py-2 text-xs text-[var(--danger)]"
+          onClick={() => setImageFailed(false)}>{t("editor.imageFailed")} · {t("common.close")}</button>}
         {/* Subtle bottom toolbar */}
         {showToolbar && (
           <div
-            className="flex items-center justify-between gap-2 border-t px-4 py-2 text-[12px]"
+            data-compact={compact} className="writing-footer flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[12px]"
             style={{
               borderColor: "var(--border-subtle)",
               background: compact ? "var(--bg-elevated)" : "var(--bg-canvas)",
             }}
           >
-            <div className="flex items-center gap-0.5">
+            <div className="flex flex-wrap items-center gap-0.5">
+              {editor && <WritingTools editor={editor} t={t} language={language} compact={compact}
+                editable={editable} pen={pen} setPen={enabled => {
+                  setPen(enabled);
+                  try { localStorage.setItem("fleeting.pen", String(enabled)); } catch { /* Keep this window usable. */ }
+                }} find={() => setFind({})} copy={() => void copySelectedMarkdown(editor)} />}
               {editable && (
                 <>
+                  {!compact && <>
                   <ToolbarBtn
-                    title={t("editor.heading")}
-                    active={editor?.isActive("heading")}
+                    title={t("tips.heading")}
+                    shortcut="CmdOrCtrl+2"
+                    active={format?.heading}
                     onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
                   >
                     <Heading2 size={14} />
                   </ToolbarBtn>
                   <ToolbarBtn
                     title={t("editor.bold")}
-                    active={editor?.isActive("bold")}
+                    shortcut="CmdOrCtrl+Shift+B"
+                    active={format?.bold}
                     onClick={() => editor?.chain().focus().toggleBold().run()}
                   >
                     <BoldIcon size={14} />
                   </ToolbarBtn>
                   <ToolbarBtn
                     title={t("editor.italic")}
-                    active={editor?.isActive("italic")}
+                    shortcut="CmdOrCtrl+I"
+                    active={format?.italic}
                     onClick={() => editor?.chain().focus().toggleItalic().run()}
                   >
                     <Italic size={14} />
                   </ToolbarBtn>
+                  </>}
                   <ToolbarBtn
                     title={t("editor.taskList")}
-                    active={editor?.isActive("taskList")}
+                    shortcut="CmdOrCtrl+Shift+T"
+                    active={format?.taskList}
                     onClick={() => editor?.chain().focus().toggleTaskList().run()}
                   >
                     <CheckSquare size={14} />
                   </ToolbarBtn>
+                  {!compact && <>
                   <ToolbarBtn
                     title={t("editor.quote")}
-                    active={editor?.isActive("blockquote")}
+                    active={format?.blockquote}
                     onClick={() => editor?.chain().focus().toggleBlockquote().run()}
                   >
                     <Quote size={14} />
                   </ToolbarBtn>
                   <ToolbarBtn
                     title={t("editor.codeBlock")}
-                    active={editor?.isActive("codeBlock")}
+                    shortcut="Alt+CmdOrCtrl+C"
+                    active={format?.codeBlock}
                     onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
                   >
                     <Code2 size={14} />
                   </ToolbarBtn>
+                  </>}
                   <ToolbarBtn
                     title={t("editor.insertTag")}
                     onClick={() => editor?.chain().focus().insertContent("#").run()}
@@ -608,8 +738,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
               )}
               <button
                 type="button"
-                title={t("editor.copyMarkdown")}
                 aria-label={t("editor.copyMarkdown")}
+                data-shortcut={formatAccelerator(COPY_MARKDOWN_ACCELERATOR)}
+                data-hint={hasCopySelection ? undefined : t("tips.copySelection")}
                 disabled={!hasCopySelection}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
@@ -622,7 +753,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
                 <ClipboardCopy size={14} />
               </button>
             </div>
-            <div className="flex items-center gap-2">{footerRight}</div>
+            <div className="flex items-center gap-2">{!uploading && footerRight}</div>
           </div>
         )}
 
@@ -644,31 +775,11 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         <dialog
           ref={lightboxRef}
           {...({ closedby: "any" } as Record<string, string>)}
-          aria-label="Image Preview"
+          aria-label={t("editor.preview")}
           className="overflow-hidden"
         >
-          {lightboxSrc && (
-            <div className="relative flex max-h-[85vh] max-w-[85vw] items-center justify-center p-3">
-              <img
-                src={lightboxSrc}
-                alt="Preview"
-                className="max-h-[80vh] max-w-[80vw] rounded-lg object-contain"
-              />
-              <button
-                type="button"
-                aria-label={t("common.close")}
-                onClick={() => lightboxRef.current?.close()}
-                className="absolute right-4 top-4 flex h-8 w-8 items-center justify-center rounded-full border transition-colors"
-                style={{
-                  background: "var(--bg-elevated)",
-                  borderColor: "var(--border-strong)",
-                  color: "var(--text-primary)",
-                }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-          )}
+          {lightboxSrc && editor && <ImageTools editor={editor} src={lightboxSrc} pos={imagePos.current} t={t}
+            close={() => setLightboxSrc(null)} />}
         </dialog>
       </div>
     );
@@ -677,11 +788,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 
 function ToolbarBtn({
   title,
+  shortcut,
   active,
   onClick,
   children,
 }: {
   title: string;
+  shortcut?: string;
   active?: boolean;
   onClick: () => void;
   children: React.ReactNode;
@@ -689,12 +802,11 @@ function ToolbarBtn({
   return (
     <button
       type="button"
-      title={title}
       aria-label={title}
-      onMouseDown={(e) => {
-        e.preventDefault();
-        onClick();
-      }}
+      aria-pressed={active}
+      data-shortcut={shortcut && formatAccelerator(shortcut)}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClick}
       className="flex h-7 w-7 items-center justify-center rounded-md transition-colors"
       style={{
         background: active ? "var(--accent-soft)" : "transparent",

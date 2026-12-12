@@ -4,6 +4,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppInfo,
+  CaptureTarget,
+  Reference,
   AppSettings,
   AttachmentInfo,
   ExportResult,
@@ -94,7 +96,8 @@ export const api = {
   getNote: (noteId: string) => invoke<Note>("get_note", { noteId }),
   updateNote: (noteId: string, contentMd: string, expectedContentHash: string) =>
     invoke<Note>("update_note", { noteId, contentMd, expectedContentHash }),
-  listNotes: (filter: NoteFilter) => invoke<NoteSummary[]>("list_notes", { filter }),
+  listNotes: ({ after, ...filter }: NoteFilter) =>
+    invoke<NoteSummary[]>("list_notes", { filter, after: after ?? null }),
   getSidebarCounts: () => invoke<SidebarCounts>("get_sidebar_counts"),
   togglePinNote: (noteId: string) => invoke<Note>("toggle_pin_note", { noteId }),
   softDeleteNote: (noteId: string) => invoke<void>("soft_delete_note", { noteId }),
@@ -108,13 +111,25 @@ export const api = {
     invoke<number>("rename_tag", { oldName, newName }),
   listNoteRevisions: (noteId: string) =>
     invoke<NoteRevision[]>("list_note_revisions", { noteId }),
+  getRevisionContent: (noteId: string, revisionId: number) =>
+    invoke<string>("get_revision_content", { noteId, revisionId }),
   restoreNoteRevision: (noteId: string, revisionId: number, expectedContentHash: string) =>
     invoke<Note>("restore_note_revision", { noteId, revisionId, expectedContentHash }),
   saveImageAttachment: (bytes: number[], mimeType: string) =>
     invoke<AttachmentInfo>("save_image_attachment", { bytes, mimeType }),
+  saveOriginal: async (filename: string) => {
+    const dest = await saveDialog({ defaultPath: filename,
+      filters: [{ name: "Image", extensions: [filename.split(".").pop()!] }] });
+    if (!dest) return false;
+    await invoke<void>("save_original_image", { filename, dest });
+    return true;
+  },
   readAttachmentDataUrl: (filename: string) =>
     invoke<string>("read_attachment_data_url", { filename }),
-  cleanupOrphanAttachments: () => invoke<number>("cleanup_orphan_attachments"),
+  references: (target: string | null, offset: number) =>
+    invoke<Reference[]>("note_references", { target, offset }),
+  commitQuickCapture: (requestId: string, content: string, target?: CaptureTarget) =>
+    invoke<string>("commit_quick_capture", { requestId, content, target: target ?? null }),
   getSettings: () => invoke<AppSettings>("get_settings"),
   updateSettings: (settings: AppSettings) => invoke<AppSettings>("update_settings", { settings }),
   getDraft: () => invoke<string>("get_draft"),
@@ -134,6 +149,10 @@ export const api = {
   openDataFolder: () => invoke<void>("open_data_folder"),
 
   // Dialog helpers
+  pickDirectory: (title: string) => openDialog({ directory: true, multiple: false, title }),
+  createBackup: (parent: string) => invoke<ExportResult>("create_backup", { parent }),
+  restoreBackupCopy: (source: string, parent: string) =>
+    invoke<ExportResult>("restore_backup_copy", { source, parent }),
   pickSaveMarkdownPath: (defaultName: string) =>
     saveDialog({
       defaultPath: `${defaultName}.md`,
@@ -157,6 +176,8 @@ export const api = {
     listen<NotesChangedEvent>("fleeting://notes-changed", (e) => cb(e.payload)),
   onSettingsChanged: (cb: (settings: AppSettings) => void): Promise<UnlistenFn> =>
     listen<AppSettings>("fleeting://settings-changed", (e) => cb(e.payload)),
+  onCloseRequest: (cb: () => void) => listen("fleeting://request-close", cb),
+  onExitBlocked: (cb: () => void) => listen("fleeting://exit-blocked", cb),
   onQuickCaptureOpened: (cb: () => void): Promise<UnlistenFn> =>
     listen("fleeting://quick-capture-opened", () => cb()),
   onSelectNote: (cb: (noteId: string) => void): Promise<UnlistenFn> =>

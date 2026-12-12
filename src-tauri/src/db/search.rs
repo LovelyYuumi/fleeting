@@ -1,17 +1,70 @@
-use super::notes::fetch_note_tags;
 use crate::db::Database;
 use crate::error::AppResult;
-use crate::models::{NoteFilter, NoteSummary, SearchResult};
+use crate::models::{NoteCursor, NoteFilter, NoteSummary, SearchResult};
 use crate::parser::build_fts_query;
 use rusqlite::{params, params_from_iter};
 
+fn indexed_query(query: &str) -> Option<String> {
+    if query.contains(['%', '_']) {
+        None
+    } else {
+        build_fts_query(query)
+    }
+}
+
+// SQLite's built-in lower() only folds ASCII. Avoid copying entire bodies
+// for CJK and symbol-only fallback searches.
+fn literal_match(query: &str) -> &'static str {
+    if query.bytes().any(|c| c.is_ascii_alphabetic()) {
+        "(instr(lower(title),lower(?))>0 OR instr(lower(content_md),lower(?))>0)"
+    } else {
+        "(instr(title,?)>0 OR instr(content_md,?)>0)"
+    }
+}
+
+fn load_tags(conn: &rusqlite::Connection, notes: &mut [NoteSummary]) -> AppResult<()> {
+    for page in notes.chunks_mut(400) {
+        let indices = page
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.clone(), i))
+            .collect::<std::collections::HashMap<_, _>>();
+        let slots = vec!["?"; page.len()].join(",");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT nt.note_id,t.name FROM note_tags nt JOIN tags t ON nt.tag_id=t.id
+             WHERE nt.note_id IN ({slots}) ORDER BY nt.note_id,t.name"
+        ))?;
+        let mut pairs = stmt.query(params_from_iter(indices.keys()))?;
+        while let Some(pair) = pairs.next()? {
+            page[indices[&pair.get::<_, String>(0)?]]
+                .tags
+                .push(pair.get(1)?);
+        }
+    }
+    Ok(())
+}
+
 impl Database {
+    #[cfg(test)]
     pub fn list_notes(&self, filter: &NoteFilter) -> AppResult<Vec<NoteSummary>> {
+        self.list_page(filter, None, 100)
+    }
+
+    pub fn list_page(
+        &self,
+        filter: &NoteFilter,
+        after: Option<&NoteCursor>,
+        limit: usize,
+    ) -> AppResult<Vec<NoteSummary>> {
+        use rusqlite::types::Value;
         let conn = self.conn.lock().unwrap();
         let view = filter.view.as_deref().unwrap_or("all");
         let view_predicate = match view {
             "trash" => "n.deleted_at IS NOT NULL",
             "pinned" => "n.deleted_at IS NULL AND n.is_pinned = 1",
+            "untagged" => {
+                "n.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM note_tags WHERE note_id=n.id)"
+            }
             "todos" => "n.deleted_at IS NULL AND n.todo_total > 0 AND n.todo_done < n.todo_total",
             _ => "n.deleted_at IS NULL",
         };
@@ -30,56 +83,86 @@ impl Database {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let select_rows = |fts_query: Option<&str>| -> AppResult<Vec<NoteSummary>> {
-            let mut sql = format!(
-                "SELECT n.id, n.title, n.excerpt, n.is_pinned, n.todo_total, n.todo_done,
+        // Without statistics SQLite may prefer idx_notes_deleted and sort the entire library.
+        let index = if view == "all"
+            && tag.is_none()
+            && query.is_none()
+            && filter.sort_by.as_deref() != Some("created")
+        {
+            "INDEXED BY idx_active_order"
+        } else {
+            ""
+        };
+        let select_rows =
+            |fts_query: Option<&str>, cursor: Option<&NoteCursor>| -> AppResult<Vec<NoteSummary>> {
+                let mut sql = format!(
+                    "SELECT n.id, n.title, n.excerpt, n.is_pinned, n.todo_total, n.todo_done,
                         n.word_count, n.has_image, n.created_at, n.updated_at, n.deleted_at
-                 FROM notes n WHERE {view_predicate}"
-            );
-            let mut values = Vec::with_capacity(3);
-            if let Some(tag) = tag {
-                sql.push_str(
-                    " AND EXISTS (
+                 FROM notes n {index} WHERE {view_predicate}"
+                );
+                let mut values = Vec::<Value>::with_capacity(7);
+                if let Some(tag) = tag {
+                    sql.push_str(
+                        " AND EXISTS (
                          SELECT 1 FROM note_tags nt INNER JOIN tags t ON t.id = nt.tag_id
                          WHERE nt.note_id = n.id AND (t.name = ?1 OR instr(t.name, ?1 || '/') = 1)
                      )",
-                );
-                values.push(tag);
-            }
-            if let Some(fts_query) = fts_query {
-                // Soft-deleted notes stay indexed; the view predicate controls their visibility.
-                sql.push_str(
-                    " AND n.id IN (SELECT note_id FROM notes_fts WHERE notes_fts MATCH ?)",
-                );
-                values.push(fts_query);
-            } else if let Some(query) = query {
-                sql.push_str(
-                    " AND (instr(lower(n.title), lower(?)) > 0
-                        OR instr(lower(n.content_md), lower(?)) > 0)",
-                );
-                values.extend([query, query]);
-            }
-            sql.push_str(&format!(" ORDER BY {order_by}, n.id DESC"));
-            if query.is_some() {
-                sql.push_str(" LIMIT 100");
-            }
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt
-                .query_map(params_from_iter(values), map_summary_row)?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        };
+                    );
+                    values.push(tag.to_owned().into());
+                }
+                if let Some(since) = filter.since {
+                    sql.push_str(" AND n.updated_at >= ?");
+                    values.push(since.into());
+                }
+                if let Some(fts_query) = fts_query {
+                    // Soft-deleted notes stay indexed; the view predicate controls their visibility.
+                    sql.push_str(
+                        " AND n.id IN (SELECT note_id FROM notes_fts WHERE notes_fts MATCH ?)",
+                    );
+                    values.push(fts_query.to_owned().into());
+                } else if let Some(query) = query {
+                    sql.push_str(" AND ");
+                    sql.push_str(literal_match(query));
+                    values.push(query.to_owned().into());
+                    values.push(query.to_owned().into());
+                }
+                if let Some(cursor) = cursor {
+                    if view == "trash" {
+                        sql.push_str(" AND (n.deleted_at,n.id)<(?,?)");
+                    } else {
+                        let column = if filter.sort_by.as_deref() == Some("created") {
+                            "n.created_at"
+                        } else {
+                            "n.updated_at"
+                        };
+                        sql.push_str(&format!(" AND (n.is_pinned,{column},n.id)<(?,?,?)"));
+                        values.push(i64::from(cursor.pinned).into());
+                    }
+                    values.push(cursor.time.into());
+                    values.push(cursor.id.clone().into());
+                }
+                sql.push_str(&format!(" ORDER BY {order_by}, n.id DESC LIMIT ?"));
+                values.push((limit as i64).into());
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt
+                    .query_map(params_from_iter(values), map_summary_row)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            };
 
-        let mut rows = match query.and_then(build_fts_query) {
-            Some(fts_query) => select_rows(Some(&fts_query))?,
-            None => Vec::new(),
+        let mut rows = if let Some(expr) = query.and_then(indexed_query) {
+            let matches = select_rows(Some(&expr), after)?;
+            // Never switch from indexed to literal matching at the end of an indexed result set.
+            if matches.is_empty() && (after.is_none() || select_rows(Some(&expr), None)?.is_empty())
+            {
+                select_rows(None, after)?
+            } else {
+                matches
+            }
+        } else {
+            select_rows(None, after)?
         };
-        if rows.is_empty() {
-            rows = select_rows(None)?;
-        }
-        for note in &mut rows {
-            note.tags = fetch_note_tags(&conn, &note.id)?;
-        }
+        load_tags(&conn, &mut rows)?;
         Ok(rows)
     }
 
@@ -94,19 +177,25 @@ impl Database {
 
         let mut results: Vec<SearchResult> = Vec::new();
 
-        if let Some(fts_expr) = build_fts_query(query_trimmed) {
+        if let Some(fts_expr) = indexed_query(query_trimmed) {
             let mut stmt = conn.prepare(
-                "SELECT n.id, n.title, n.excerpt, n.is_pinned, n.updated_at,
-                        bm25(notes_fts, 4.0, 1.0, 2.5) AS rank
-                 FROM notes_fts
-                 INNER JOIN notes n ON n.id = notes_fts.note_id
-                 WHERE notes_fts MATCH ?1 AND n.deleted_at IS NULL
-                 ORDER BY rank ASC, n.updated_at DESC
-                 LIMIT ?2",
+                "WITH hits AS MATERIALIZED (
+                    SELECT n.id, bm25(notes_fts, 0.0, 4.0, 1.0, 2.5) AS score
+                    FROM notes_fts JOIN notes n ON n.id = notes_fts.note_id
+                    WHERE notes_fts MATCH ?1 AND n.deleted_at IS NULL
+                    ORDER BY score, n.updated_at DESC, n.id DESC LIMIT ?2
+                 )
+                 SELECT n.id, n.title,
+                    CASE WHEN instr(lower(n.plain_text), lower(?3)) > 0
+                         THEN substr(n.plain_text, max(1,instr(lower(n.plain_text),lower(?3))-10),120)
+                         ELSE n.excerpt END,
+                    n.is_pinned, n.updated_at, hits.score
+                 FROM hits JOIN notes n ON n.id=hits.id
+                 ORDER BY hits.score,n.updated_at DESC,n.id DESC",
             )?;
 
             let rows = stmt
-                .query_map(params![fts_expr, limit_i64], |row| {
+                .query_map(params![fts_expr, limit_i64, query_trimmed], |row| {
                     Ok(SearchResult {
                         id: row.get(0)?,
                         title: row.get(1)?,
@@ -121,18 +210,16 @@ impl Database {
             results = rows;
         }
 
-        // Fallback substring LIKE search if FTS query had no indexable tokens (e.g. symbols)
         if results.is_empty() {
-            let like_pat = format!("%{}%", query_trimmed);
-            let mut stmt = conn.prepare(
+            let sql = format!(
                 "SELECT id, title, excerpt, is_pinned, updated_at
-                 FROM notes
-                 WHERE deleted_at IS NULL AND (title LIKE ?1 OR content_md LIKE ?1)
-                 ORDER BY updated_at DESC
-                 LIMIT ?2",
-            )?;
+                 FROM notes WHERE deleted_at IS NULL AND {}
+                 ORDER BY updated_at DESC, id DESC LIMIT ?",
+                literal_match(query_trimmed)
+            );
+            let mut stmt = conn.prepare(&sql)?;
             results = stmt
-                .query_map(params![like_pat, limit_i64], |row| {
+                .query_map(params![query_trimmed, query_trimmed, limit_i64], |row| {
                     Ok(SearchResult {
                         id: row.get(0)?,
                         title: row.get(1)?,
@@ -186,6 +273,29 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn saved_filters_apply_time_tag_and_search_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        for time in [1, 10, 11] {
+            db.create_note_with_timestamps("query #work/dev", Some(time), Some(time))
+                .unwrap();
+        }
+        db.create_note("query #other").unwrap();
+        let filter = crate::models::NoteFilter {
+            view: Some("all".into()),
+            tag: Some("work".into()),
+            since: Some(10),
+            query: Some("query".into()),
+            sort_by: None,
+        };
+        let notes = db.list_notes(&filter).unwrap();
+        assert_eq!(
+            notes.iter().map(|n| n.updated_at).collect::<Vec<_>>(),
+            [11, 10]
+        );
+    }
+
+    #[test]
     fn list_search_applies_view_nested_tag_and_sort_before_limit() {
         let dir = tempdir().unwrap();
         let db = Database::open_in_memory(dir.path().to_path_buf()).unwrap();
@@ -216,6 +326,7 @@ mod tests {
                 tag: tag.map(str::to_string),
                 sort_by: Some(sort.into()),
                 query: Some("笔记".into()),
+                since: None,
             })
             .unwrap()
             .into_iter()
@@ -317,5 +428,89 @@ mod tests {
         // Special characters shouldn't crash FTS5
         let r5 = db.search_notes("\"foo\" (bar)* ^baz", 20).unwrap();
         assert_eq!(r5.len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod paging_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn pages_are_stable_across_ties_pins_and_more_than_100_hits() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        for i in 0..127 {
+            let row = db
+                .create_note_with_timestamps(
+                    &format!("命中 {i} #话题/甲 #话题/乙"),
+                    Some(42),
+                    Some(77),
+                )
+                .unwrap();
+            if i % 3 == 0 {
+                db.toggle_pin_note(&row.id, Some(true)).unwrap();
+            }
+        }
+        let filter = NoteFilter {
+            query: Some("命中".into()),
+            tag: Some("话题".into()),
+            ..Default::default()
+        };
+        let full = db.list_page(&filter, None, 200).unwrap();
+        let mut paged = Vec::new();
+        let mut cursor = None;
+        loop {
+            let mut page = db.list_page(&filter, cursor.as_ref(), 61).unwrap();
+            let more = page.len() > 60;
+            page.truncate(60);
+            let row = page.last().unwrap();
+            cursor = Some(NoteCursor {
+                pinned: row.is_pinned,
+                time: row.updated_at,
+                id: row.id.clone(),
+            });
+            paged.extend(page);
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(paged.len(), 127);
+        assert_eq!(
+            serde_json::to_vec(&paged).unwrap(),
+            serde_json::to_vec(&full).unwrap()
+        );
+    }
+
+    #[test]
+    fn literal_queries_agree_and_untagged_excludes_deleted_notes() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        let literal = db.create_note("降价 5% a_b").unwrap();
+        db.create_note("降价 50 a b #工作").unwrap();
+        let deleted = db.create_note("5% a_b").unwrap();
+        db.soft_delete_note(&deleted.id).unwrap();
+        for q in ["%", "_", "5%", "a_b"] {
+            let rows = db
+                .list_notes(&NoteFilter {
+                    query: Some(q.into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            let hits = db.search_notes(q, 20).unwrap();
+            assert_eq!((rows.len(), hits.len()), (1, 1));
+            assert_eq!(rows[0].id, literal.id);
+            assert_eq!(hits[0].id, literal.id);
+        }
+        assert_eq!(db.get_sidebar_counts().unwrap().untagged, 1);
+        assert_eq!(
+            db.list_notes(&NoteFilter {
+                view: Some("untagged".into()),
+                ..Default::default()
+            })
+            .unwrap()[0]
+                .id,
+            literal.id
+        );
     }
 }

@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
+闪念 0.3.0 支持把速记追加到今天或已有笔记。写作时可用 `/` 插入标注和表格，在正文旁查看大纲、历史和笔记信息。代码语言和速记保存位置菜单跟随主题，按 Esc 可单独收起菜单。
+
+自动备份默认关闭。在「设置 → 整库备份与恢复」中选择周期和目录即可启用。备份未加密，请妥善保管。详见[写作与回顾指南](https://github.com/LovelyYuumi/fleeting/blob/v0.3.0/docs/refactor/writing-guide.md)。
+
+### Added
+- Callouts, selection tools, heading folds, slash commands, GFM tables, highlighted code, templates and offline Chinese/English image recognition.
+- Find in note, note links and backlinks, reading navigation, saved filters, open-task navigation, daily and targeted capture, and opt-in scheduled backups.
+- Show quick bilingual tooltips on hover and keyboard focus, with platform shortcuts and explanations for disabled editor actions.
+- Blank first-run editor, untagged notes, quick capture handoff to the workspace, undo for draft clearing and moving notes to trash, and version comparison.
+- Verified local library backups and recovery to a separate folder, including trash, revisions, preferences, drafts and referenced images.
+
+### Changed
+- Choose code languages and Quick Capture destinations in themed menus that open within the window. Navigate with the keyboard and press Esc to dismiss just the menu.
+- Keep note details beside the editor at all supported widths, anchor note actions to the ellipsis, and show backup frequency and folder status together.
+- Page note summaries, batch tag reads, defer history and Markdown serialization, and load window-specific frontend code separately.
+- Adapt side panels to available writing space and improve theme contrast, keyboard access and bilingual labels.
+
+### Fixed
+- Preserve bracketed image names, nested code fences, URL delimiters and tasks inside callouts. Release the editor once a backup snapshot has been captured.
+- Restore paged reading positions, keep slash input on link cancellation, and make Find respond to Escape after button clicks.
+- Prevent background shortcuts during dialogs, double-counting parent tags and wildcard mismatches in symbol searches.
+- Commit quick captures atomically, check window saves before normal quit and archive export, guard pending image insertion, and disable unsafe orphan cleanup.
+- Rename tags in one transaction and limit Markdown image imports to the selected tree or adjacent archive assets.
+
 ## [0.2.2] - 2026-12-11
 
 ### Added
@@ -64,7 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bilingual UI (i18n)** in Simplified Chinese (`zh-CN`) and English (`en-US`).
 - **Open-source engineering**: MIT License, bilingual READMEs, `CONTRIBUTING.md`, `AGENTS.md`, `docs/BLUEPRINT.md`, and GitHub Actions CI & cross-platform release workflows.
 
-[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/LovelyYuumi/fleeting/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.2...v0.2.2
 [0.1.2]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.0...v0.1.1

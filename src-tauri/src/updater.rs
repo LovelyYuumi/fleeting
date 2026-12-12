@@ -208,6 +208,7 @@ async fn download_verified(
 pub(crate) struct UpdateState {
     enabled: bool,
     installing: AtomicBool,
+    exit_ready: AtomicBool,
     windows: Mutex<WindowState>,
     changed: Notify,
 }
@@ -343,7 +344,36 @@ impl Drop for InstallJob {
     }
 }
 
-struct SaveBarrier {
+pub(crate) fn handle_exit(app: &AppHandle) -> bool {
+    let state = app.state::<UpdateState>();
+    if state.exit_ready.swap(false, Ordering::AcqRel) {
+        return true;
+    }
+    if !state.fenced() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let Ok(mut barrier) = SaveBarrier::begin(&app).await else {
+                return;
+            };
+            if barrier.wait().await.is_ok() && barrier.is_ready() {
+                // Keep every editor frozen until the event loop accepts the next exit request.
+                barrier.exiting = true;
+                app.state::<UpdateState>()
+                    .exit_ready
+                    .store(true, Ordering::Release);
+                app.exit(0);
+            } else {
+                drop(barrier);
+                let _ = crate::windows::show_main_window(&app, None);
+                let _ = app.emit_to("main", "fleeting://exit-blocked", ());
+            }
+        });
+    }
+    false
+}
+
+pub(crate) struct SaveBarrier {
+    exiting: bool,
     app: AppHandle,
     id: String,
     participants: HashSet<String>,
@@ -351,7 +381,7 @@ struct SaveBarrier {
 }
 
 impl SaveBarrier {
-    async fn begin(app: &AppHandle) -> UpdateResult<Self> {
+    pub(crate) async fn begin(app: &AppHandle) -> UpdateResult<Self> {
         let deadline = Deadline::now() + SAVE_TIMEOUT;
         let (send, recv) = oneshot::channel();
         let handle = app.clone();
@@ -369,6 +399,7 @@ impl SaveBarrier {
                 .unwrap()
                 .begin(id.clone(), participants.clone());
             let _ = send.send(result.map(|()| Self {
+                exiting: false,
                 app: handle,
                 id,
                 participants,
@@ -393,7 +424,7 @@ impl SaveBarrier {
         Ok(barrier)
     }
 
-    async fn wait(&self) -> UpdateResult<()> {
+    pub(crate) async fn wait(&self) -> UpdateResult<()> {
         self.app
             .state::<UpdateState>()
             .wait(&self.id, self.deadline)
@@ -408,6 +439,9 @@ impl SaveBarrier {
 
 impl Drop for SaveBarrier {
     fn drop(&mut self) {
+        if self.exiting {
+            return;
+        }
         self.app
             .state::<UpdateState>()
             .windows

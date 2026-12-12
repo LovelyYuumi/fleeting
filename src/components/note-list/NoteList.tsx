@@ -1,4 +1,4 @@
-import { forwardRef } from "react";
+import { forwardRef, useEffect, useRef, useState } from "react";
 import {
   ArrowDownUp,
   CheckSquare,
@@ -17,6 +17,12 @@ import type { LanguageCode, NoteSummary, SmartView, SortBy } from "@/types";
 
 interface NoteListProps {
   width: number;
+  hasMore: boolean;
+  loadingMore: boolean;
+  loadingResults: boolean;
+  resultsError: boolean;
+  onLoadMore: () => void;
+  onRetry: () => void;
   notes: NoteSummary[];
   selectedNoteId: string | null;
   view: SmartView;
@@ -28,6 +34,7 @@ interface NoteListProps {
   onSelectTag: (tag: string) => void;
   onChangeSort: (sort: SortBy) => void;
   onChangeSearch: (query: string) => void;
+  onLeaveSearch: () => void;
   onTogglePin: (id: string) => void;
   onPinToDesktop: (id: string) => void;
   onExportNote: (id: string) => void;
@@ -39,7 +46,7 @@ interface NoteListProps {
 
 export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function NoteList(
   {
-    width,
+    width, hasMore, loadingMore, loadingResults, resultsError, onLoadMore, onRetry,
     notes,
     selectedNoteId,
     view,
@@ -51,6 +58,7 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
     onSelectTag,
     onChangeSort,
     onChangeSearch,
+    onLeaveSearch,
     onTogglePin,
     onPinToDesktop,
     onExportNote,
@@ -63,9 +71,24 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
 ) {
   const t = (k: string) => translate(language, k);
 
+  const [input, setInput] = useState(searchQuery);
+  const [composing, setComposing] = useState(false);
+  const search = useRef(onChangeSearch);
+  search.current = onChangeSearch;
+  const pending = loadingResults || composing || input !== searchQuery;
+  useEffect(() => setInput(searchQuery), [searchQuery]);
+  useEffect(() => {
+    if (composing || input === searchQuery) return;
+    const timer = window.setTimeout(() => search.current(input), input ? 90 : 0);
+    return () => window.clearTimeout(timer);
+  }, [composing, input, searchQuery]);
+  useEffect(() => {
+    if (selectedNoteId) document.getElementById("note-" + selectedNoteId)?.scrollIntoView({ block: "nearest" });
+  }, [selectedNoteId]);
+
   const headerTitle = selectedTag
     ? `#${selectedTag}`
-    : view === "pinned"
+    : view === "untagged" ? t("sidebar.untagged") : view === "pinned"
       ? t("sidebar.pinned")
       : view === "todos"
         ? t("sidebar.todos")
@@ -75,7 +98,7 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
 
   const emptyMessage = searchQuery.trim()
     ? t("list.emptySearch")
-    : view === "pinned"
+    : view === "untagged" ? t("list.emptyUntagged") : view === "pinned"
       ? t("list.emptyPinned")
       : view === "todos"
         ? t("list.emptyTodos")
@@ -107,7 +130,7 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
               {headerTitle}
             </h2>
             <span className="text-[11.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-              {notes.length}
+              {pending ? "…" : notes.length}{!pending && hasMore && "+"}
             </span>
           </div>
 
@@ -129,7 +152,7 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
             <button
               type="button"
               onClick={() => onChangeSort(sortBy === "updated" ? "created" : "updated")}
-              title={sortBy === "updated" ? t("list.sortUpdated") : t("list.sortCreated")}
+              data-tooltip={t(sortBy === "updated" ? "tips.sortCreated" : "tips.sortUpdated")}
               className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--text-secondary)" }}
             >
@@ -151,17 +174,32 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
           <input
             ref={searchInputRef}
             type="text"
-            value={searchQuery}
-            onChange={(e) => onChangeSearch(e.target.value)}
+            value={input}
+            aria-label={t("list.searchPlaceholder")}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              if (e.key === "Escape" && !e.repeat) {
+                e.preventDefault();
+                if (input) setInput("");
+                else onLeaveSearch();
+              }
+              if (e.key === "Enter" && !pending && !resultsError && notes[0]) onSelectNote(notes[0].id);
+            }}
             placeholder={t("list.searchPlaceholder")}
             className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none placeholder:text-[var(--text-muted)]"
             style={{ color: "var(--text-primary)" }}
           />
-          {searchQuery ? (
+          {input ? (
             <button
               type="button"
-              aria-label="Clear search"
-              onClick={() => onChangeSearch("")}
+              aria-label={t("list.clear")}
+              onClick={(e) => {
+                e.currentTarget.parentElement?.querySelector("input")?.focus();
+                setInput("");
+              }}
               style={{ color: "var(--text-muted)" }}
             >
               <X size={13} />
@@ -175,8 +213,13 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
       </div>
 
       {/* Note Cards */}
-      <div className="fleeting-scroll flex-1 overflow-y-auto p-2 space-y-1.5">
-        {notes.length === 0 ? (
+      <div data-note-scroll key={JSON.stringify([view, selectedTag, searchQuery, sortBy])}
+        className="fleeting-scroll flex-1 overflow-y-auto p-2">
+        {pending ? (
+          <p className="p-4 text-center text-sm" role="status">{t("list.searching")}</p>
+        ) : resultsError ? (
+          <button className="w-full p-4 text-sm underline" onClick={onRetry}>{t("editor.retryLoad")}</button>
+        ) : notes.length === 0 ? (
           <div className="flex h-48 flex-col items-center justify-center px-6 text-center">
             <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
               {emptyMessage}
@@ -190,24 +233,13 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
             return (
               <div
                 key={note.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => onSelectNote(note.id)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSelectNote(note.id);
-                  }
-                }}
-                className={`group relative cursor-pointer rounded-xl border px-3 py-2.5 transition-all ${
-                  isSelected ? "" : "hover:bg-[var(--bg-hover)]"
-                }`}
-                style={{
-                  background: isSelected ? "var(--bg-elevated)" : undefined,
-                  borderColor: isSelected ? "var(--accent-ring)" : "transparent",
-                  boxShadow: isSelected ? "var(--shadow-card)" : "none",
-                }}
+                id={"note-" + note.id}
+                className="note-row group relative rounded-md px-3 py-3"
+                data-selected={isSelected}
               >
+                <button type="button" className="absolute inset-0 rounded-md"
+                  aria-current={isSelected} aria-label={note.title || t("list.untitled")}
+                  onClick={() => onSelectNote(note.id)} />
                 {/* Title row */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -228,7 +260,7 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
 
                   {/* Quick Hover Actions */}
                   <div
-                    className="hidden shrink-0 items-center gap-0.5 rounded-md px-0.5 group-hover:flex"
+                    className="relative hidden shrink-0 items-center gap-0.5 rounded-md px-0.5 group-hover:flex group-focus-within:flex"
                     style={{ background: isSelected ? "var(--bg-elevated)" : "var(--bg-list)" }}
                     onClick={(e) => e.stopPropagation()}
                   >
@@ -253,12 +285,14 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
                         <IconAction
                           title={note.isPinned ? t("list.unpinFromTop") : t("list.pinToTop")}
                           active={note.isPinned}
+                          hint={note.isPinned ? undefined : t("tips.pinList")}
                           onClick={() => onTogglePin(note.id)}
                         >
                           <Pin size={12} />
                         </IconAction>
                         <IconAction
                           title={t("list.pinToDesktop")}
+                          hint={t("tips.pinDesktop")}
                           onClick={() => onPinToDesktop(note.id)}
                         >
                           <ExternalLink size={12} />
@@ -284,7 +318,7 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
                 {/* Excerpt */}
                 {note.excerpt && (
                   <p
-                    className="mt-1 line-clamp-2 text-[12px] leading-relaxed"
+                    className="mt-1 line-clamp-1 text-[13px] leading-relaxed"
                     style={{ color: "var(--text-secondary)" }}
                   >
                     {note.excerpt}
@@ -292,7 +326,7 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
                 )}
 
                 {/* Meta row: tags, todos, image badge, relative time */}
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-xs">
                   <div className="flex min-w-0 flex-wrap items-center gap-1">
                     {note.todoTotal > 0 && (
                       <span
@@ -328,7 +362,7 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
                           e.stopPropagation();
                           onSelectTag(tag);
                         }}
-                        className="max-w-[110px] truncate rounded-full px-1.5 py-0.5 font-medium transition-opacity hover:opacity-80"
+                        className="relative max-w-[104px] truncate rounded-full px-1.5 py-0.5 font-medium transition-opacity hover:opacity-80"
                         style={{
                           background: "var(--accent-soft)",
                           color: "var(--accent)",
@@ -353,6 +387,12 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
             );
           })
         )}
+        {hasMore && !pending && !resultsError && (
+          <button type="button" onClick={onLoadMore} disabled={loadingMore}
+            className="w-full py-3 text-[13px] font-medium text-[var(--accent)] hover:underline">
+            {loadingMore ? "…" : t("list.more")}
+          </button>
+        )}
       </div>
     </section>
   );
@@ -360,12 +400,14 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
 
 function IconAction({
   title,
+  hint,
   active,
   danger,
   onClick,
   children,
 }: {
   title: string;
+  hint?: string;
   active?: boolean;
   danger?: boolean;
   onClick: () => void;
@@ -374,8 +416,8 @@ function IconAction({
   return (
     <button
       type="button"
-      title={title}
       aria-label={title}
+      data-hint={hint}
       onClick={onClick}
       className="flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
       style={{

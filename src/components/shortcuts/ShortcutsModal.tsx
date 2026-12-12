@@ -66,6 +66,8 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           label: zh ? "聚焦搜索框" : "Focus Search",
           keys: formatAccelerator("CmdOrCtrl+F"),
         },
+        { label: t("write.find"), keys: formatAccelerator("CmdOrCtrl+Shift+F") },
+        { label: t("write.insert"), keys: "/" },
         {
           label: zh ? "打开设置中心" : "Open Settings",
           keys: formatAccelerator("CmdOrCtrl+,"),
@@ -80,6 +82,10 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
       title: t("shortcutsModal.notes"),
       items: [
         { label: zh ? "新建笔记" : "New Note", keys: formatAccelerator("CmdOrCtrl+N") },
+        {
+          label: t("quick.keep"),
+          keys: "Esc",
+        },
         {
           label: zh ? "悬浮窗保存并收起" : "Save & Hide Quick Capture",
           keys: formatAccelerator("CmdOrCtrl+Enter"),
@@ -147,7 +153,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           </h1>
           <button
             type="button"
-            aria-label={t("common.close")}
+            aria-label={t("common.close")} data-shortcut="Esc"
             onClick={() => dialogRef.current?.close()}
             className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}

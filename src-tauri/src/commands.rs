@@ -1,12 +1,12 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AppInfo, AppSettings, AttachmentInfo, ExportResult, ImportResult, Note, NoteFilter,
+    AppInfo, AppSettings, AttachmentInfo, ExportResult, ImportResult, Note, NoteCursor, NoteFilter,
     NoteRevision, NoteSummary, NotesChangedEvent, SearchResult, SidebarCounts, TagCount,
 };
 use crate::windows;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 
 fn emit_notes_changed(
@@ -116,8 +116,12 @@ pub fn update_note(
 }
 
 #[tauri::command]
-pub fn list_notes(db: State<'_, Database>, filter: NoteFilter) -> AppResult<Vec<NoteSummary>> {
-    db.list_notes(&filter)
+pub fn list_notes(
+    db: State<'_, Database>,
+    filter: NoteFilter,
+    after: Option<NoteCursor>,
+) -> AppResult<Vec<NoteSummary>> {
+    db.list_page(&filter, after.as_ref(), 61)
 }
 
 #[tauri::command]
@@ -199,7 +203,16 @@ pub fn list_note_revisions(
     db: State<'_, Database>,
     note_id: String,
 ) -> AppResult<Vec<NoteRevision>> {
-    db.list_revisions(&note_id)
+    db.revisions(&note_id, false)
+}
+
+#[tauri::command]
+pub fn get_revision_content(
+    db: State<'_, Database>,
+    note_id: String,
+    revision_id: i64,
+) -> AppResult<String> {
+    db.revision_content(&note_id, revision_id)
 }
 
 #[tauri::command]
@@ -228,11 +241,6 @@ pub fn save_image_attachment(
 #[tauri::command]
 pub fn read_attachment_data_url(db: State<'_, Database>, filename: String) -> AppResult<String> {
     db.read_attachment_data_url(&filename)
-}
-
-#[tauri::command]
-pub fn cleanup_orphan_attachments(db: State<'_, Database>) -> AppResult<usize> {
-    db.cleanup_orphan_attachments()
 }
 
 #[tauri::command]
@@ -274,14 +282,148 @@ pub fn update_settings(
             autolaunch.disable()
         };
         if let Err(e) = res {
-            // Do not fail settings save if OS rejects autostart in dev mode
-            eprintln!("Autostart toggle warning: {}", e);
+            let _ = windows::register_global_shortcuts(
+                &app,
+                &prev.quick_capture_shortcut,
+                &prev.main_window_shortcut,
+            );
+            return Err(AppError::Runtime(e.to_string()));
         }
     }
 
     let saved = db.update_settings(&settings)?;
     let _ = app.emit("fleeting://settings-changed", &saved);
     Ok(saved)
+}
+
+#[tauri::command]
+pub fn commit_quick_capture(
+    window: WebviewWindow,
+    app: AppHandle,
+    db: State<'_, Database>,
+    request_id: String,
+    content: String,
+    target: Option<crate::db::notes::CaptureTarget>,
+) -> AppResult<String> {
+    if window.label() != "quick" {
+        return Err(AppError::InvalidInput("Capture window required".into()));
+    }
+    let id = db.capture(&request_id, &content, target)?;
+    emit_notes_changed(&app, "created", Some(id.clone()), Some("quick"));
+    Ok(id)
+}
+
+#[derive(serde::Serialize)]
+pub struct NoteReference {
+    id: String,
+    title: String,
+    hash: String,
+    tasks: Vec<String>,
+}
+
+fn references(db: &Database, target: Option<String>, offset: u32) -> AppResult<Vec<NoteReference>> {
+    let conn = db.conn.lock().unwrap();
+    let mut stmt = conn.prepare(
+        "SELECT id,title,content_hash,content_md FROM notes WHERE deleted_at IS NULL AND
+         ((?1 IS NULL AND todo_total>todo_done) OR (?1 IS NOT NULL AND id<>?1 AND instr(content_md,'](./note-' || ?1 || '.md)')>0))
+         ORDER BY updated_at DESC,id DESC")?;
+    let mut rows = stmt.query([&target])?;
+    let mut remaining = offset;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let content = row.get::<_, String>(3)?;
+        if target.as_ref().is_some_and(|id| {
+            !crate::parser::note_links(&content)
+                .iter()
+                .any(|r| &content[r.clone()] == id)
+        }) {
+            continue;
+        }
+        if remaining > 0 {
+            remaining -= 1;
+            continue;
+        }
+        let tasks = if target.is_none() {
+            crate::parser::open_tasks(&content)
+        } else {
+            Vec::new()
+        };
+        result.push(NoteReference {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            hash: row.get(2)?,
+            tasks,
+        });
+        if result.len() == 51 {
+            break;
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn tasks_and_backlinks_skip_examples_done_items_and_trash() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory(folder.path().into()).unwrap();
+        let target = db.create_note("target").unwrap();
+        let link = format!("[target](./note-{}.md)", target.id);
+        db.create_note(&format!("~~~md\n{link}\n- [ ] fake\n~~~"))
+            .unwrap();
+        db.create_note(&format!("`{link}`")).unwrap();
+        let source = db
+            .create_note(&format!("{link}\n- [ ] alpha\n- [x] done\n- [ ] alpha"))
+            .unwrap();
+        let tasks = references(&db, None, 0).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].tasks, ["alpha", "alpha"]);
+        assert_eq!(
+            references(&db, Some(target.id.clone()), 0).unwrap().len(),
+            1
+        );
+        assert!(references(&db, None, 1).unwrap().is_empty());
+        db.soft_delete_note(&source.id).unwrap();
+        assert!(references(&db, None, 0).unwrap().is_empty());
+        assert!(references(&db, Some(target.id), 0).unwrap().is_empty());
+    }
+}
+
+#[tauri::command]
+pub async fn note_references(
+    app: AppHandle,
+    target: Option<String>,
+    offset: u32,
+) -> AppResult<Vec<NoteReference>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        references(&app.state::<Database>(), target, offset)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn save_original_image(
+    db: State<'_, Database>,
+    filename: String,
+    dest: PathBuf,
+) -> AppResult<()> {
+    let src = db.get_attachment_file_path(&filename)?;
+    if !filename.split_once('.').is_some_and(|(stem, ext)| {
+        stem.len() == 16
+            && stem.bytes().all(|c| c.is_ascii_hexdigit())
+            && crate::attachments::mime_for_extension(ext).starts_with("image/")
+    }) {
+        return Err(AppError::InvalidInput("Invalid image name".into()));
+    }
+    if dest.extension() != src.extension() || !std::fs::symlink_metadata(&src)?.is_file() {
+        return Err(AppError::InvalidInput("Invalid image destination".into()));
+    }
+    let mut file = std::fs::File::create_new(dest)?;
+    std::io::copy(&mut std::fs::File::open(src)?, &mut file)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -320,7 +462,10 @@ pub fn open_pinned_note(app: AppHandle, note_id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn close_pinned_note(app: AppHandle, note_id: String) -> AppResult<()> {
+pub fn close_pinned_note(window: WebviewWindow, app: AppHandle, note_id: String) -> AppResult<()> {
+    if window.label() != format!("pin-{note_id}") {
+        return Err(AppError::InvalidInput("Wrong window".into()));
+    }
     windows::close_pinned_note_window(&app, &note_id)
 }
 
@@ -334,11 +479,21 @@ pub fn export_note_markdown(
 }
 
 #[tauri::command]
-pub fn export_all_markdown_zip(
-    db: State<'_, Database>,
-    dest_path: String,
-) -> AppResult<ExportResult> {
-    db.export_all_markdown_zip(&PathBuf::from(dest_path))
+pub async fn export_all_markdown_zip(app: AppHandle, dest_path: String) -> AppResult<ExportResult> {
+    let barrier = crate::updater::SaveBarrier::begin(&app)
+        .await
+        .map_err(|e| AppError::Runtime(e.into()))?;
+    barrier
+        .wait()
+        .await
+        .map_err(|e| AppError::Runtime(e.into()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _barrier = barrier;
+        app.state::<Database>()
+            .export_all_markdown_zip(&PathBuf::from(dest_path))
+    })
+    .await
+    .map_err(|e| AppError::Runtime(e.to_string()))?
 }
 
 #[tauri::command]

@@ -19,10 +19,16 @@ export async function readNoteOrMissing(read: (id: string) => Promise<Note>, id:
   }
 }
 
+export type NoteDraft = string | (() => string);
+function markdown(draft: NoteDraft) {
+  return typeof draft === "string" ? draft : draft();
+}
+
 interface NoteSaveSnapshot {
   note: Note | null;
+  composingNew: boolean;
   editorContentMd: string;
-  draft: string | null;
+  draft: NoteDraft | null;
   phase: "saved" | "saving" | "error" | "conflict";
   operation: "copy" | "discard" | "restore" | null;
   reason: string | null;
@@ -40,19 +46,25 @@ interface NoteSaveOptions {
 
 export function createNoteSave({ update, create, read, onWrite, debounceMs = 320 }: NoteSaveOptions) {
   let state: NoteSaveSnapshot = {
-    note: null, editorContentMd: "", draft: null, phase: "saved", operation: null,
+    note: null, composingNew: false, editorContentMd: "", draft: null, phase: "saved", operation: null,
     reason: null, copySaved: false, editorVersion: 0,
   };
+  let visibleState = state;
   let generation = 0;
   let reloadId = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let writing: Promise<boolean> | null = null;
   let copy: Note | null = null;
+  let pendingWork: (() => boolean) | null = null;
   const listeners = new Set<() => void>();
 
   function publish(next: Partial<NoteSaveSnapshot>) {
     generation++;
+    const previous = state;
     state = { ...state, ...next };
+    if ((Object.keys(next) as Array<keyof NoteSaveSnapshot>).some(
+      key => key !== "draft" && previous[key] !== state[key]
+    )) visibleState = state;
     listeners.forEach((listener) => listener());
   }
 
@@ -62,18 +74,24 @@ export function createNoteSave({ update, create, read, onWrite, debounceMs = 320
   }
 
   function cleanCheckpoint() {
-    return state.draft === null && state.operation === null && writing === null ? generation : null;
+    return state.draft === null && state.operation === null && writing === null && !pendingWork?.() ? generation : null;
+  }
+
+  function startBlank(checkpoint: number, initialMd = "") {
+    if (cleanCheckpoint() !== checkpoint) return false;
+    publish({ note: null, composingNew: true, editorContentMd: initialMd, editorVersion: state.editorVersion + 1 });
+    return true;
   }
 
   function replace(note: Note | null, checkpoint: number | null): boolean {
     if (checkpoint === null || cleanCheckpoint() !== checkpoint) return false;
     const previous = state.note;
-    if (previous === note || (previous && note && previous.id === note.id &&
+    if ((!state.composingNew && previous === note) || (previous && note && previous.id === note.id &&
       previous.syncVersion === note.syncVersion && previous.contentHash === note.contentHash &&
       previous.deletedAt === note.deletedAt && previous.isPinned === note.isPinned)) return true;
-    const reloadEditor = previous?.id !== note?.id || previous?.contentHash !== note?.contentHash;
+    const reloadEditor = state.composingNew || previous?.id !== note?.id || previous?.contentHash !== note?.contentHash;
     publish({
-      note,
+      note, composingNew: false,
       // Only actual reloads feed content back into Tiptap; edits already live there.
       editorContentMd: reloadEditor ? (note?.contentMd ?? "") : state.editorContentMd,
       editorVersion: state.editorVersion + Number(reloadEditor),
@@ -103,14 +121,19 @@ export function createNoteSave({ update, create, read, onWrite, debounceMs = 320
 
     let wrote = false;
     writing = Promise.resolve().then(async () => {
-      while (state.draft !== null && state.note) {
+      while (state.draft !== null && (state.note || state.composingNew)) {
         clearTimer();
         const { note, draft } = state;
         publish({ phase: "saving", reason: null });
         try {
-          const saved = await update(note.id, draft, note.contentHash);
+          const md = markdown(draft);
+          if (!note && !md.trim()) {
+            if (state.draft === draft) publish({ draft: null, phase: "saved" });
+            continue;
+          }
+          const saved = note ? await update(note.id, md, note.contentHash) : await create(md);
           const exact = state.draft === draft;
-          publish({ note: saved, draft: exact ? null : state.draft, phase: exact ? "saved" : "saving" });
+          publish({ note: saved, composingNew: false, draft: exact ? null : state.draft, phase: exact ? "saved" : "saving" });
           wrote = true;
         } catch (error) {
           clearTimer();
@@ -133,14 +156,14 @@ export function createNoteSave({ update, create, read, onWrite, debounceMs = 320
     timer = setTimeout(() => void flush(), debounceMs);
   }
 
-  function edit(editorVersion: number, draft: string) {
-    if (!state.note || state.note.deletedAt !== null || editorVersion !== state.editorVersion) return;
+  function edit(editorVersion: number, draft: NoteDraft) {
+    if ((!state.note && !state.composingNew) || state.note?.deletedAt != null || editorVersion !== state.editorVersion) return;
     const conflicted = state.phase === "conflict";
     publish({
       draft,
       phase: conflicted ? "conflict" : "saving",
       reason: conflicted ? state.reason : null,
-      copySaved: copy?.contentMd === draft,
+      copySaved: copy !== null && copy.contentMd === markdown(draft),
     });
     clearTimer();
     if (!conflicted && !writing && !state.operation) scheduleSave();
@@ -152,7 +175,8 @@ export function createNoteSave({ update, create, read, onWrite, debounceMs = 320
     publish({ operation: "copy", reason: null });
     try {
       // Reuse the copy if the user typed more while creating it.
-      copy = copy ? await update(copy.id, draft, copy.contentHash) : await create(draft);
+      const md = markdown(draft);
+      copy = copy ? await update(copy.id, md, copy.contentHash) : await create(md);
       publish({ operation: null, copySaved: state.draft === draft });
       onWrite?.();
     } catch (error) {
@@ -221,11 +245,16 @@ export function createNoteSave({ update, create, read, onWrite, debounceMs = 320
 
   return {
     getSnapshot: () => state,
+    getVisibleSnapshot: () => visibleState,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    cleanCheckpoint, replace, reload, edit, flush, runAfterSave, saveAsCopy, discardAndReload, restore,
+    watchPendingWork(check: () => boolean) {
+      pendingWork = check;
+      return () => { if (pendingWork === check) pendingWork = null; };
+    },
+    startBlank, cleanCheckpoint, replace, reload, edit, flush, runAfterSave, saveAsCopy, discardAndReload, restore,
   };
 }
 

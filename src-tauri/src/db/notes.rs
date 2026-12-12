@@ -7,6 +7,13 @@ use crate::parser::{
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CaptureTarget {
+    Daily,
+    Append { id: String, hash: String },
+}
+
 const REVISION_MIN_INTERVAL_MS: i64 = 5 * 60 * 1000;
 const REVISION_MIN_CHAR_DIFF: isize = 36;
 const MAX_REVISIONS_PER_NOTE: i64 = 30;
@@ -212,6 +219,44 @@ fn read_note_for_edit(
 }
 
 impl Database {
+    // Only derived values change. A parser upgrade must never look like a user
+    // edit, create a revision, or reorder the library.
+    pub(super) fn refresh_writing_metadata(&self) -> AppResult<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let key = "writing_metadata_v2";
+        if tx
+            .prepare("SELECT 1 FROM app_settings WHERE key=?1")?
+            .exists([key])?
+        {
+            return Ok(());
+        }
+        let mut stmt = tx.prepare("SELECT id,content_md FROM notes WHERE instr(content_md,'>') OR instr(content_md,'![') OR instr(content_md,'````') OR instr(content_md,'~~~~')")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let md: String = row.get(1)?;
+            let parsed = parse_markdown(&md);
+            tx.execute("UPDATE notes SET title=?1, plain_text=?2, excerpt=?3, todo_total=?4, todo_done=?5, word_count=?6, has_image=?7 WHERE id=?8",
+                params![parsed.title,parsed.plain_text,parsed.excerpt,parsed.todo_total,parsed.todo_done,parsed.word_count,parsed.has_image,id])?;
+            let mut expected = parsed.tags.clone();
+            expected.sort();
+            if fetch_note_tags(&tx, &id)? != expected {
+                sync_note_tags(&tx, &id, &parsed.tags, now_ms())?;
+            }
+            sync_note_attachments(&tx, &id, &parsed.attachment_filenames)?;
+            upsert_fts(&tx, &id, &parsed.title, &parsed.plain_text, &parsed.tags)?;
+        }
+        drop(rows);
+        drop(stmt);
+        tx.execute(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES(?1,'true',?2)",
+            params![key, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn create_note(&self, content_md: &str) -> AppResult<Note> {
         self.create_note_with_timestamps(content_md, None, None)
     }
@@ -224,10 +269,28 @@ impl Database {
     ) -> AppResult<Note> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let note = Self::insert_note(
+            &tx,
+            Uuid::now_v7(),
+            content_md,
+            created_at_override,
+            updated_at_override,
+        )?;
+        tx.commit()?;
+        Ok(note)
+    }
+
+    pub(crate) fn insert_note(
+        tx: &Transaction<'_>,
+        id: Uuid,
+        content_md: &str,
+        created_at_override: Option<i64>,
+        updated_at_override: Option<i64>,
+    ) -> AppResult<Note> {
         let now = now_ms();
         let created_at = created_at_override.unwrap_or(now);
         let updated_at = updated_at_override.unwrap_or(created_at);
-        let id = Uuid::now_v7().to_string();
+        let id = id.to_string();
         let parsed = parse_markdown(content_md);
         let hash = compute_content_hash(content_md);
 
@@ -253,14 +316,108 @@ impl Database {
             ],
         )?;
 
-        sync_note_tags(&tx, &id, &parsed.tags, now)?;
-        sync_note_attachments(&tx, &id, &parsed.attachment_filenames)?;
-        upsert_fts(&tx, &id, &parsed.title, &parsed.plain_text, &parsed.tags)?;
-        maybe_insert_revision(&tx, &id, content_md, &hash, now, false)?;
+        sync_note_tags(tx, &id, &parsed.tags, now)?;
+        sync_note_attachments(tx, &id, &parsed.attachment_filenames)?;
+        upsert_fts(tx, &id, &parsed.title, &parsed.plain_text, &parsed.tags)?;
+        maybe_insert_revision(tx, &id, content_md, &hash, now, false)?;
 
-        let note = read_note_inner(&tx, &id)?;
+        read_note_inner(tx, &id)
+    }
+
+    #[cfg(test)]
+    pub fn commit_quick_capture(&self, request_id: &str, content: &str) -> AppResult<String> {
+        self.capture(request_id, content, None)
+    }
+
+    pub fn capture(
+        &self,
+        request_id: &str,
+        content: &str,
+        target: Option<CaptureTarget>,
+    ) -> AppResult<String> {
+        if content.trim().is_empty() || Uuid::parse_str(request_id).is_err() {
+            return Err(AppError::InvalidInput("Invalid capture".into()));
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Retrying after a lost reply must never recreate the note or clear a newer draft.
+        let fingerprint = match &target {
+            None => compute_content_hash(content),
+            Some(dest) => compute_content_hash(&serde_json::to_string(&(dest, content))?),
+        };
+        let receipt: Option<(String, String)> = tx
+            .query_row(
+                "SELECT note_id,content_hash FROM quick_commits WHERE request_id=?1",
+                [request_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, hash)) = receipt {
+            if hash != fingerprint {
+                return Err(AppError::NoteEditConflict);
+            }
+            return Ok(id);
+        }
+        let cleared = tx.execute(
+            "DELETE FROM app_settings WHERE key=?1 AND value=?2",
+            params![super::settings::DRAFT_KEY, content],
+        )?;
+        if cleared != 1 {
+            return Err(AppError::NoteEditConflict);
+        }
+        let local = chrono::Local::now();
+        let day = local.format("%Y-%m-%d").to_string();
+        let destination = match &target {
+            None => None,
+            Some(CaptureTarget::Append { id, hash }) => {
+                Some(read_note_for_edit(&tx, id, Some(hash))?)
+            }
+            Some(CaptureTarget::Daily) => {
+                let id: Option<String> = tx.query_row(
+                    "SELECT n.id FROM daily_notes d JOIN notes n ON n.id=d.note_id WHERE d.day=?1 AND n.deleted_at IS NULL",
+                    [&day], |r| r.get(0)).optional()?;
+                id.map(|id| read_note_inner(&tx, &id)).transpose()?
+            }
+        };
+        let chunk = if matches!(target, Some(CaptureTarget::Daily)) {
+            format!("### {}\n\n{content}", local.format("%H:%M"))
+        } else {
+            content.to_owned()
+        };
+        let id = if let Some(note) = destination {
+            let now = now_ms();
+            let md = format!("{}\n\n{}", note.content_md, chunk);
+            maybe_insert_revision(
+                &tx,
+                &note.id,
+                &note.content_md,
+                &note.content_hash,
+                now,
+                true,
+            )?;
+            let hash = compute_content_hash(&md);
+            Self::persist_note_content(&tx, &note.id, &md, &hash, now)?;
+            maybe_insert_revision(&tx, &note.id, &md, &hash, now, true)?;
+            note.id
+        } else if matches!(target, Some(CaptureTarget::Daily)) {
+            let note = Self::insert_note(
+                &tx,
+                Uuid::now_v7(),
+                &format!("# {day}\n\n{chunk}"),
+                None,
+                None,
+            )?;
+            tx.execute("INSERT INTO daily_notes(day,note_id) VALUES(?1,?2) ON CONFLICT(day) DO UPDATE SET note_id=excluded.note_id",params![day,note.id])?;
+            note.id
+        } else {
+            Self::insert_note(&tx, Uuid::now_v7(), content, None, None)?.id
+        };
+        tx.execute(
+            "INSERT INTO quick_commits(request_id,note_id,content_hash) VALUES (?1,?2,?3)",
+            params![request_id, id, fingerprint],
+        )?;
         tx.commit()?;
-        Ok(note)
+        Ok(id)
     }
 
     pub fn get_note(&self, note_id: &str) -> AppResult<Note> {
@@ -268,6 +425,7 @@ impl Database {
         read_note_inner(&conn, note_id)
     }
 
+    #[cfg(test)]
     pub fn update_note(&self, note_id: &str, content_md: &str) -> AppResult<Note> {
         self.update_note_inner(note_id, content_md, None)
     }
@@ -349,32 +507,25 @@ impl Database {
 
     pub fn get_sidebar_counts(&self) -> AppResult<SidebarCounts> {
         let conn = self.conn.lock().unwrap();
-        let all: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM notes WHERE deleted_at IS NULL",
+        Ok(conn.query_row(
+            "SELECT count(*) FILTER (WHERE deleted_at IS NULL),
+                    count(*) FILTER (WHERE deleted_at IS NULL AND is_pinned=1),
+                    count(*) FILTER (WHERE deleted_at IS NULL AND todo_done < todo_total),
+                    count(*) FILTER (WHERE deleted_at IS NOT NULL),
+                    count(*) FILTER (WHERE deleted_at IS NULL AND NOT EXISTS
+                        (SELECT 1 FROM note_tags WHERE note_id=notes.id))
+             FROM notes",
             [],
-            |r| r.get(0),
-        )?;
-        let pinned: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM notes WHERE deleted_at IS NULL AND is_pinned = 1",
-            [],
-            |r| r.get(0),
-        )?;
-        let todos: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM notes WHERE deleted_at IS NULL AND todo_total > 0 AND todo_done < todo_total",
-            [],
-            |r| r.get(0),
-        )?;
-        let trash: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM notes WHERE deleted_at IS NOT NULL",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(SidebarCounts {
-            all,
-            pinned,
-            todos,
-            trash,
-        })
+            |r| {
+                Ok(SidebarCounts {
+                    all: r.get(0)?,
+                    pinned: r.get(1)?,
+                    todos: r.get(2)?,
+                    trash: r.get(3)?,
+                    untagged: r.get(4)?,
+                })
+            },
+        )?)
     }
 
     pub fn toggle_pin_note(&self, note_id: &str, force_pinned: Option<bool>) -> AppResult<Note> {
@@ -487,73 +638,128 @@ impl Database {
 
     pub fn list_tags_with_counts(&self) -> AppResult<Vec<TagCount>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT t.name, COUNT(DISTINCT n.id) as cnt
-             FROM tags t
-             INNER JOIN note_tags nt ON nt.tag_id = t.id
-             INNER JOIN notes n ON n.id = nt.note_id
-             WHERE n.deleted_at IS NULL
-             GROUP BY t.id, t.name
-             ORDER BY t.name ASC",
+        // Resolve each tag's ancestor paths once, even when thousands of notes share it.
+        let mut paths = std::collections::HashMap::<i64, Vec<usize>>::new();
+        let mut indices = std::collections::BTreeMap::<String, usize>::new();
+        let mut totals = Vec::<(i64, i64, Option<i64>)>::new();
+        let mut tags = conn.prepare("SELECT id, name FROM tags")?;
+        let mut rows = tags.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            let path = paths.entry(row.get(0)?).or_default();
+            for end in name.match_indices('/').map(|(i, _)| i).chain([name.len()]) {
+                let idx = indices.entry(name[..end].into()).or_insert_with(|| {
+                    totals.push((0, 0, None));
+                    totals.len() - 1
+                });
+                path.push(*idx);
+            }
+        }
+        let mut links = conn.prepare(
+            "SELECT n.rowid, nt.tag_id FROM note_tags nt JOIN notes n ON n.id=nt.note_id
+             WHERE n.deleted_at IS NULL ORDER BY nt.note_id",
         )?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok(TagCount {
-                    name: row.get(0)?,
-                    count: row.get(1)?,
+        let mut rows = links.query([])?;
+        while let Some(row) = rows.next()? {
+            let note_id: i64 = row.get(0)?;
+            let tag_id: i64 = row.get(1)?;
+            let Some(path) = paths.get(&tag_id) else {
+                continue;
+            };
+            for &idx in path {
+                let (_, total, previous) = &mut totals[idx];
+                if *previous != Some(note_id) {
+                    *total += 1;
+                    *previous = Some(note_id);
+                }
+            }
+            if let Some(&idx) = path.last() {
+                totals[idx].0 += 1;
+            }
+        }
+        Ok(indices
+            .into_iter()
+            .filter_map(|(name, idx)| {
+                let (count, total_count, _) = totals[idx];
+                (total_count > 0).then_some(TagCount {
+                    name,
+                    count,
+                    total_count,
                 })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+            })
+            .collect())
     }
 
     pub fn rename_tag(&self, old_name: &str, new_name: &str) -> AppResult<usize> {
-        let old_clean = old_name.trim().trim_matches('/');
-        let new_clean = new_name.trim().trim_matches('/');
-        if old_clean.is_empty() || new_clean.is_empty() {
-            return Err(AppError::InvalidInput("Tag name cannot be empty".into()));
+        let old = old_name.trim();
+        let new = new_name.trim();
+        if old.is_empty() || parse_markdown(&format!("#{new}")).tags != [new] {
+            return Err(AppError::InvalidInput("Invalid tag name".into()));
         }
-        if old_clean == new_clean {
+        if old == new {
             return Ok(0);
         }
-
-        let note_ids: Vec<String> = {
-            let conn = self.conn.lock().unwrap();
-            let prefix = format!("{}/%", old_clean);
-            let mut stmt = conn.prepare(
-                "SELECT DISTINCT nt.note_id
-                 FROM note_tags nt
-                 INNER JOIN tags t ON t.id = nt.tag_id
-                 WHERE t.name = ?1 OR t.name LIKE ?2",
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT nt.note_id FROM note_tags nt
+                 JOIN tags t ON t.id=nt.tag_id JOIN notes n ON n.id=nt.note_id
+                 WHERE n.deleted_at IS NULL AND (t.name=?1 OR instr(t.name, ?1 || '/')=1)",
             )?;
-            let rows = stmt
-                .query_map(params![old_clean, prefix], |r| r.get(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows
+            let rows = stmt.query_map([old], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
         };
-
         let mut updated = 0;
-        for id in note_ids {
-            let note = self.get_note(&id)?;
-            let next_md = rename_tag_in_markdown(&note.content_md, old_clean, new_clean);
-            if next_md != note.content_md {
-                self.update_note(&id, &next_md)?;
-                updated += 1;
+        for id in ids {
+            let note = read_note_inner(&tx, &id)?;
+            let md = rename_tag_in_markdown(&note.content_md, old, new);
+            if md == note.content_md {
+                continue;
             }
+            let parsed = parse_markdown(&md);
+            for name in &note.tags {
+                if let Some(rest) = name
+                    .strip_prefix(old)
+                    .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                {
+                    if !parsed.tags.contains(&format!("{new}{rest}")) {
+                        return Err(AppError::InvalidInput("Invalid nested tag".into()));
+                    }
+                }
+            }
+            let now = now_ms();
+            maybe_insert_revision(&tx, &id, &note.content_md, &note.content_hash, now, true)?;
+            Self::persist_note_content(&tx, &id, &md, &compute_content_hash(&md), now)?;
+            updated += 1;
         }
+        tx.commit()?;
         Ok(updated)
     }
 
+    #[cfg(test)]
     pub fn list_revisions(&self, note_id: &str) -> AppResult<Vec<NoteRevision>> {
+        self.revisions(note_id, true)
+    }
+
+    pub fn revision_content(&self, note_id: &str, revision_id: i64) -> AppResult<String> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT content_md FROM note_revisions WHERE note_id=?1 AND id=?2",
+            params![note_id, revision_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn revisions(&self, note_id: &str, include_body: bool) -> AppResult<Vec<NoteRevision>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, note_id, content_md, content_hash, created_at
+            "SELECT id, note_id, CASE WHEN ?2 THEN content_md ELSE '' END, content_hash, created_at
              FROM note_revisions
              WHERE note_id = ?1
              ORDER BY created_at DESC, id DESC",
         )?;
         let rows = stmt
-            .query_map(params![note_id], |row| {
+            .query_map(params![note_id, include_body], |row| {
                 Ok(NoteRevision {
                     id: row.get(0)?,
                     note_id: row.get(1)?,
@@ -604,18 +810,21 @@ impl Database {
         Ok(note)
     }
 
-    pub fn list_all_active_notes_full(&self) -> AppResult<Vec<Note>> {
+    pub fn visit_active_notes(
+        &self,
+        mut visit: impl FnMut(Note) -> AppResult<()>,
+    ) -> AppResult<usize> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt =
-            conn.prepare("SELECT id FROM notes WHERE deleted_at IS NULL ORDER BY created_at DESC")?;
-        let ids: Vec<String> = stmt
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            out.push(read_note_inner(&conn, &id)?);
+        let mut stmt = conn.prepare(
+            "SELECT id FROM notes WHERE deleted_at IS NULL ORDER BY created_at DESC,id DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            visit(read_note_inner(&conn, &row.get::<_, String>(0)?)?)?;
+            count += 1;
         }
-        Ok(out)
+        Ok(count)
     }
 }
 
@@ -624,6 +833,74 @@ mod tests {
     use super::*;
     use crate::models::NoteFilter;
     use tempfile::tempdir;
+
+    #[test]
+    fn quoted_tasks_in_existing_notes_are_repaired_without_editing_content() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        let before = db
+            .create_note("> **决定**\n>\n> - [ ] alpha\n\n- [ ] beta")
+            .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE notes SET todo_total=1", [])
+            .unwrap();
+        db.refresh_writing_metadata().unwrap();
+        db.refresh_writing_metadata().unwrap();
+        let after = db.get_note(&before.id).unwrap();
+        assert_eq!(after.todo_total, 2);
+        assert_eq!(before.content_md, after.content_md);
+        assert_eq!(before.content_hash, after.content_hash);
+        assert_eq!(before.sync_version, after.sync_version);
+        assert_eq!(before.updated_at, after.updated_at);
+    }
+
+    #[test]
+    fn daily_append_is_atomic_and_skips_trashed_days() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        let append = |body: &str| {
+            db.save_draft(body).unwrap();
+            db.capture(
+                &Uuid::new_v4().to_string(),
+                body,
+                Some(CaptureTarget::Daily),
+            )
+            .unwrap()
+        };
+        let id = append("first #today");
+        assert_eq!(id, append("- [ ] second"));
+        let note = db.get_note(&id).unwrap();
+        assert!(note.content_md.contains("first #today"));
+        assert_eq!(note.todo_total, 1);
+        db.soft_delete_note(&id).unwrap();
+        assert_ne!(id, append("third"));
+    }
+
+    #[test]
+    fn targeted_append_retries_do_not_duplicate_or_clear_other_edits() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        let note = db.create_note("one").unwrap();
+        let target = || {
+            Some(CaptureTarget::Append {
+                id: note.id.clone(),
+                hash: note.content_hash.clone(),
+            })
+        };
+        db.save_draft("two").unwrap();
+        let key = Uuid::new_v4().to_string();
+        db.capture(&key, "two", target()).unwrap();
+        db.save_draft("three").unwrap();
+        assert_eq!(db.capture(&key, "two", target()).unwrap(), note.id);
+        assert!(db
+            .capture(&Uuid::new_v4().to_string(), "three", target())
+            .is_err());
+        assert_eq!(db.get_draft().unwrap(), "three");
+        assert_eq!(db.get_note(&note.id).unwrap().content_md, "one\n\ntwo");
+        assert!(db.capture(&key, "two", None).is_err());
+    }
 
     #[test]
     fn guarded_save_rejects_stale_deleted_and_missing_notes() {
@@ -791,5 +1068,76 @@ mod tests {
         db.permanent_delete_note(&created.id).unwrap();
         assert_eq!(db.get_sidebar_counts().unwrap().all, 0);
         assert!(db.list_tags_with_counts().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn capture_is_atomic_idempotent_and_preserves_a_newer_draft() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        let request = Uuid::new_v4().to_string();
+        db.save_draft("first").unwrap();
+        assert!(db.commit_quick_capture(&request, "stale").is_err());
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_receipt BEFORE INSERT ON quick_commits
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+        assert!(db.commit_quick_capture(&request, "first").is_err());
+        assert_eq!(db.get_draft().unwrap(), "first");
+        assert_eq!(db.get_sidebar_counts().unwrap().all, 0);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_receipt")
+            .unwrap();
+        let id = db.commit_quick_capture(&request, "first").unwrap();
+        assert_eq!(db.get_draft().unwrap(), "");
+        db.save_draft("second").unwrap();
+        assert_eq!(db.commit_quick_capture(&request, "first").unwrap(), id);
+        assert!(db.commit_quick_capture(&request, "second").is_err());
+        assert_eq!(db.get_draft().unwrap(), "second");
+        assert_eq!(db.get_sidebar_counts().unwrap().all, 1);
+    }
+
+    #[test]
+    fn parent_tags_count_distinct_notes_and_rename_is_atomic() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        let first = db.create_note("#声音/海浪 #声音/风").unwrap();
+        let last = db.create_note("#声音 #声音/风").unwrap();
+        let trash = db.create_note("#声音").unwrap();
+        db.soft_delete_note(&trash.id).unwrap();
+        let tags = db.list_tags_with_counts().unwrap();
+        let parent = tags.iter().find(|tag| tag.name == "声音").unwrap();
+        assert_eq!((parent.count, parent.total_count), (1, 2));
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_rename BEFORE UPDATE ON notes WHEN
+             EXISTS(SELECT 1 FROM notes WHERE content_md LIKE '%#录音%')
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+        assert!(db.rename_tag("声音", "录音").is_err());
+        assert_eq!(db.get_note(&first.id).unwrap().content_md, first.content_md);
+        assert_eq!(db.get_note(&last.id).unwrap().content_md, last.content_md);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_rename")
+            .unwrap();
+        assert_eq!(db.rename_tag("声音", "录音").unwrap(), 2);
+        assert_eq!(db.get_note(&trash.id).unwrap().content_md, trash.content_md);
+        assert!(db.rename_tag("录音", "bad tag").is_err());
     }
 }

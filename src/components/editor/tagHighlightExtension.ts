@@ -34,10 +34,10 @@ export function findTagRanges(text: string, basePos = 0): TagRange[] {
   return ranges;
 }
 
-function buildDecorations(doc: Parameters<typeof DecorationSet.create>[0]): DecorationSet {
+function decorationsIn(doc: Parameters<typeof DecorationSet.create>[0], from = 0, to = doc.content.size) {
   const decorations: Decoration[] = [];
 
-  doc.descendants((node, pos) => {
+  doc.nodesBetween(from, to, (node, pos) => {
     if (node.type.name === "codeBlock") {
       return false;
     }
@@ -52,7 +52,7 @@ function buildDecorations(doc: Parameters<typeof DecorationSet.create>[0]): Deco
     }
   });
 
-  return DecorationSet.create(doc, decorations);
+  return decorations;
 }
 
 export const TagHighlightExtension = Extension.create({
@@ -64,17 +64,24 @@ export const TagHighlightExtension = Extension.create({
         key: TAG_HIGHLIGHT_KEY,
         state: {
           init(_, { doc }) {
-            return buildDecorations(doc);
+            return DecorationSet.create(doc, decorationsIn(doc));
           },
           apply(tr, oldSet) {
-            if (
-              tr.docChanged ||
-              tr.getMeta(FORCE_REFRESH_META) ||
-              tr.getMeta("composition") !== undefined
-            ) {
-              return buildDecorations(tr.doc);
+            if (!tr.docChanged && !tr.getMeta(FORCE_REFRESH_META)) return oldSet;
+            const { doc, before } = tr;
+            const start = before.content.findDiffStart(doc.content);
+            const end = before.content.findDiffEnd(doc.content);
+            if (start !== null && end && !tr.getMeta(FORCE_REFRESH_META)) {
+              const from = doc.resolve(start);
+              const to = doc.resolve(end.b);
+              if (from.sameParent(to) && from.parent.isTextblock) {
+                const mapped = oldSet.map(tr.mapping, doc);
+                const left = from.start(), right = from.end();
+                const kept = mapped.remove(mapped.find(left, right));
+                return kept.add(doc, decorationsIn(doc, left, right));
+              }
             }
-            return oldSet;
+            return DecorationSet.create(doc, decorationsIn(doc));
           },
         },
         props: {

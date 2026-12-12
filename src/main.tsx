@@ -1,14 +1,18 @@
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
-import { MainWindow } from "./windows/MainWindow";
 import { QuickCaptureWindow } from "./windows/QuickCaptureWindow";
-import { PinnedNoteWindow } from "./windows/PinnedNoteWindow";
+import { installTooltips } from "./lib/tooltip";
 import { restoreCachedAppearance } from "./lib/appearance";
 
 restoreCachedAppearance();
 
+// Keep the prewarmed capture window independent of workspace-only modules.
+const MainWindow = lazy(() => import("./windows/MainWindow").then(m => ({ default: m.MainWindow })));
+const PinnedNoteWindow = lazy(() => import("./windows/PinnedNoteWindow").then(m => ({ default: m.PinnedNoteWindow })));
+
 function RootRouter() {
+  useEffect(installTooltips, []);
   const params = new URLSearchParams(window.location.search);
   const windowType = params.get("window") || "main";
   const noteId = params.get("noteId") || "";
@@ -24,6 +28,6 @@ function RootRouter() {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <RootRouter />
+    <Suspense fallback={null}><RootRouter /></Suspense>
   </StrictMode>
 );

@@ -5,7 +5,7 @@ use crate::models::{ExportResult, ImportResult, Note};
 use chrono::{DateTime, TimeZone, Utc};
 use regex::Regex;
 use serde_json::json;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -17,8 +17,29 @@ use zip::ZipWriter;
 
 static ASSET_URI_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"fleeting-asset://(?:localhost/)?([A-Za-z0-9._-]+)").unwrap());
-static MD_IMG_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\(([^)\s]+)\)").unwrap());
+fn import_image_path(base: &Path, relative: &str) -> Option<PathBuf> {
+    let base = base.canonicalize().ok()?;
+    let relative = Path::new(relative);
+    // A Fleeting archive has sibling notes/ and assets/ directories.
+    let (root, tail) = if base.file_name()? == "notes" && relative.starts_with("../assets") {
+        (
+            base.parent()?.join("assets"),
+            relative.strip_prefix("../assets").ok()?,
+        )
+    } else {
+        (base, relative)
+    };
+    if tail.components().any(|c| {
+        !matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
+        return None;
+    }
+    let path = root.join(tail).canonicalize().ok()?;
+    (path.starts_with(root) && path.is_file()).then_some(path)
+}
 
 fn sanitize_filename(title: &str) -> String {
     let cleaned: String = title
@@ -230,7 +251,6 @@ impl Database {
     }
 
     pub fn export_all_markdown_zip(&self, dest_zip: &Path) -> AppResult<ExportResult> {
-        let notes = self.list_all_active_notes_full()?;
         let parent = export_parent(dest_zip)?;
         let mut staged_zip = NamedTempFile::new_in(parent)?;
         let mut zip = ZipWriter::new(staged_zip.as_file_mut());
@@ -239,13 +259,30 @@ impl Database {
 
         let mut all_assets = BTreeSet::new();
         let mut used_names = HashSet::new();
+        // Reserve stable filenames for linked notes. Other files keep human-readable names.
+        let mut targets = HashSet::new();
+        {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare("SELECT content_md FROM notes WHERE deleted_at IS NULL AND instr(content_md, '](./note-') > 0")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let md: String = row.get(0)?;
+                for range in crate::parser::note_links(&md) {
+                    targets.insert(md[range].to_owned());
+                }
+            }
+        }
 
-        for note in &notes {
-            let (md, refs) = render_note_with_frontmatter(note, "../assets/");
+        let note_count = self.visit_active_notes(|note| {
+            let (md, refs) = render_note_with_frontmatter(&note, "../assets/");
             all_assets.extend(refs);
             let base = sanitize_filename(&note.title);
             let short_id = &note.id[..note.id.len().min(8)];
-            let mut candidate = format!("notes/{}-{}.md", base, short_id);
+            let mut candidate = if targets.contains(&note.id) {
+                format!("notes/note-{}.md", note.id)
+            } else {
+                format!("notes/{}-{}.md", base, short_id)
+            };
             let mut idx = 1;
             while !used_names.insert(candidate.clone()) {
                 candidate = format!("notes/{}-{}-{}.md", base, short_id, idx);
@@ -253,7 +290,8 @@ impl Database {
             }
             zip.start_file(&candidate, options)?;
             zip.write_all(md.as_bytes())?;
-        }
+            Ok(())
+        })?;
 
         self.stage_export_attachments(&all_assets, |filename, bytes| {
             zip.start_file(format!("assets/{filename}"), options)?;
@@ -265,7 +303,7 @@ impl Database {
             "app": "Fleeting",
             "version": env!("CARGO_PKG_VERSION"),
             "exportedAt": Utc::now().to_rfc3339(),
-            "noteCount": notes.len(),
+            "noteCount": note_count,
             "attachmentCount": all_assets.len(),
         });
         zip.start_file("metadata.json", options)?;
@@ -276,7 +314,7 @@ impl Database {
 
         Ok(ExportResult {
             path: dest_zip.to_string_lossy().to_string(),
-            note_count: notes.len(),
+            note_count,
             attachment_count: all_assets.len(),
         })
     }
@@ -303,8 +341,28 @@ impl Database {
             }
         }
 
+        // Allocate fresh IDs before reading bodies so forward and cyclic links
+        // in a restored archive point into this import, never into the old library.
+        let mut unique = HashSet::new();
+        md_files.retain(|p| unique.insert(p.clone()));
+        let mut imported_targets = HashMap::new();
+        for path in &md_files {
+            if let Some(name) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("note-"))
+            {
+                if uuid::Uuid::parse_str(name).is_ok()
+                    && fs::read_to_string(path)
+                        .is_ok_and(|raw| !parse_frontmatter(&raw).0.trim().is_empty())
+                {
+                    imported_targets.insert(path.clone(), uuid::Uuid::now_v7());
+                }
+            }
+        }
         let mut imported_ids = Vec::new();
         let mut skipped = 0;
+        let mut missing_images = 0;
 
         for md_path in md_files {
             let Ok(raw) = std::fs::read_to_string(&md_path) else {
@@ -319,32 +377,37 @@ impl Database {
 
             // Migrate relative local image links into attachments/
             if let Some(base_dir) = md_path.parent() {
-                let mut replacements: Vec<(String, String)> = Vec::new();
-                for caps in MD_IMG_RE.captures_iter(&body) {
-                    let full_url = caps[2].to_string();
-                    if full_url.starts_with("http://")
-                        || full_url.starts_with("https://")
-                        || full_url.starts_with("fleeting-asset://")
-                        || full_url.starts_with("data:")
-                    {
-                        continue;
-                    }
-                    let local_img = base_dir.join(&full_url);
-                    if local_img.is_file() {
-                        if let Ok(bytes) = std::fs::read(&local_img) {
-                            let ext = local_img
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .unwrap_or("png");
-                            let mime = mime_for_extension(ext);
-                            if let Ok(info) = self.save_image_attachment(&bytes, mime) {
-                                replacements.push((full_url, info.asset_uri));
-                            }
-                        }
+                for range in crate::parser::note_links(&body).into_iter().rev() {
+                    let path = base_dir.join(format!("note-{}.md", &body[range.clone()]));
+                    if let Some(id) = imported_targets.get(&path) {
+                        body.replace_range(range, &id.to_string());
                     }
                 }
-                for (old_url, new_uri) in replacements {
-                    body = body.replace(&format!("({})", old_url), &format!("({})", new_uri));
+                let mut replacements = Vec::new();
+                for caps in crate::parser::IMAGE_RE.captures_iter(&body) {
+                    let url = caps.get(1).unwrap();
+                    let relative = url.as_str();
+                    if relative.contains("://") || relative.starts_with("data:") {
+                        continue;
+                    }
+                    let result = import_image_path(base_dir, relative).and_then(|path| {
+                        let mime = mime_for_extension(path.extension()?.to_str()?);
+                        if !mime.starts_with("image/")
+                            || fs::metadata(&path).ok()?.len() > 25 * 1024 * 1024
+                        {
+                            return None;
+                        }
+                        let bytes = fs::read(path).ok()?;
+                        self.save_image_attachment(&bytes, mime).ok()
+                    });
+                    if let Some(info) = result {
+                        replacements.push((url.range(), info.asset_uri));
+                    } else {
+                        missing_images += 1;
+                    }
+                }
+                for (range, uri) in replacements.into_iter().rev() {
+                    body.replace_range(range, &uri);
                 }
             }
 
@@ -360,13 +423,21 @@ impl Database {
                 body.push_str(&missing_tags.join(" "));
             }
 
-            let note = self.create_note_with_timestamps(&body, created_at, updated_at)?;
+            let id = imported_targets
+                .get(&md_path)
+                .copied()
+                .unwrap_or_else(uuid::Uuid::now_v7);
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+            let note = Self::insert_note(&tx, id, &body, created_at, updated_at)?;
+            tx.commit()?;
             imported_ids.push(note.id);
         }
 
         Ok(ImportResult {
             imported_count: imported_ids.len(),
             skipped_count: skipped,
+            missing_images,
             note_ids: imported_ids,
         })
     }
@@ -377,6 +448,63 @@ mod tests {
     use super::*;
     use std::fs::File;
     use tempfile::tempdir;
+
+    #[test]
+    fn import_handles_nested_image_names_without_remapping_skipped_targets() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        let id = uuid::Uuid::now_v7();
+        let file = format!("note-{id}.md");
+        let folder = dir.path().join("notes");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(&file), "").unwrap();
+        fs::write(folder.join("sample.png"), b"sample").unwrap();
+        fs::write(
+            folder.join("one.md"),
+            format!("[ref](./{file})\n\n![photo[1].png](sample.png)"),
+        )
+        .unwrap();
+        let result = db.import_markdown_paths(&[folder]).unwrap();
+        assert_eq!(
+            (
+                result.imported_count,
+                result.skipped_count,
+                result.missing_images
+            ),
+            (1, 1, 0)
+        );
+        let note = db.get_note(&result.note_ids[0]).unwrap();
+        assert!(note.content_md.contains(&file));
+        assert!(note
+            .content_md
+            .contains("![photo[1].png](fleeting-asset://"));
+        assert!(note.has_image);
+    }
+
+    #[test]
+    fn import_reports_skipped_files_and_keeps_images_inside_the_selected_tree() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        let notes = dir.path().join("notes");
+        fs::create_dir(&notes).unwrap();
+        fs::write(dir.path().join("outside.png"), b"sample").unwrap();
+        fs::write(notes.join("empty.md"), "").unwrap();
+        fs::write(
+            notes.join("one.md"),
+            "![missing](missing.png)\n![outside](../outside.png)",
+        )
+        .unwrap();
+        let result = db.import_markdown_paths(&[notes]).unwrap();
+        assert_eq!(
+            (
+                result.imported_count,
+                result.skipped_count,
+                result.missing_images
+            ),
+            (1, 1, 2)
+        );
+        assert_eq!(fs::read_dir(&db.attachments_dir).unwrap().count(), 0);
+    }
 
     #[test]
     fn preserves_markdown_thematic_breaks_and_invalid_frontmatter() {
@@ -463,6 +591,40 @@ mod tests {
             .export_all_markdown_zip(&new.join("archive.zip"))
             .is_err());
         assert_eq!(std::fs::read_dir(&new).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn roundtrip_links_remap_to_imported_notes_without_tag_pollution() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory(dir.path().into()).unwrap();
+        let dest = db.create_note("target").unwrap();
+        let link = format!("[Title](./note-{}.md)", dest.id);
+        let source = db
+            .create_note(&format!("source\n\n{link}\n\n`{link}`"))
+            .unwrap();
+        assert!(source.tags.is_empty());
+        assert_eq!(crate::parser::note_links(&source.content_md).len(), 1);
+        let archive = dir.path().join("export.zip");
+        db.export_all_markdown_zip(&archive).unwrap();
+        let folder = dir.path().join("unpacked");
+        zip::ZipArchive::new(File::open(archive).unwrap())
+            .unwrap()
+            .extract(&folder)
+            .unwrap();
+        let imported = db
+            .import_markdown_paths(&[folder])
+            .unwrap()
+            .note_ids
+            .iter()
+            .map(|id| db.get_note(id).unwrap())
+            .collect::<Vec<_>>();
+        let target = imported.iter().find(|n| n.title == "target").unwrap();
+        let new = imported.iter().find(|n| n.title == "source").unwrap();
+        assert_ne!(dest.id, target.id);
+        assert!(new
+            .content_md
+            .contains(&format!("[Title](./note-{}.md)", target.id)));
+        assert!(new.content_md.contains(&format!("`{link}`")));
     }
 
     #[test]

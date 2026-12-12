@@ -33,12 +33,16 @@ export interface NoteSummary {
   deletedAt: number | null;
 }
 
-export type SmartView = "all" | "pinned" | "todos" | "trash";
+export type SmartView = "all" | "pinned" | "todos" | "untagged" | "trash";
 export type SortBy = "updated" | "created";
 export type ThemePreference = "system" | "light" | "dark" | "prism" | "sakura" | "sonar" | "eclipse";
 export type LanguageCode = "zh-CN" | "en-US";
 
+export type CaptureTarget = { kind: "daily" } | { kind: "append"; id: string; hash: string };
+export interface Reference { id: string; title: string; hash: string; tasks: string[] }
 export interface NoteFilter {
+  since?: number;
+  after?: { pinned: boolean; time: number; id: string };
   view?: SmartView;
   tag?: string | null;
   sortBy?: SortBy;
@@ -56,11 +60,13 @@ export interface SearchResult {
 }
 
 export interface TagCount {
+  totalCount?: number;
   name: string;
   count: number;
 }
 
 export interface SidebarCounts {
+  untagged: number;
   all: number;
   pinned: number;
   todos: number;
@@ -114,6 +120,7 @@ export interface ExportResult {
 export interface ImportResult {
   importedCount: number;
   skippedCount: number;
+  missingImages: number;
   noteIds: string[];
 }
 

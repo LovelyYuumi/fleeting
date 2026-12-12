@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Note, NoteRevision } from "@/types";
+import type { Note } from "@/types";
 import { api } from "@/lib/tauri";
 import { createNotesStore } from "@/stores/useNotesStore";
 import { createNoteSave, NOTE_EDIT_CONFLICT } from "./noteSave";
@@ -46,6 +46,49 @@ afterEach(() => {
 });
 
 describe("save controller shared by main and pinned windows", () => {
+  it("serializes only the final document and blocks switches with a pending attachment", async () => {
+    const { editor, update } = setupEditor();
+    const version = editor.getSnapshot().editorVersion;
+    const first = vi.fn(() => "first");
+    const last = vi.fn(() => "last");
+    editor.edit(version, first);
+    const visible = editor.getVisibleSnapshot();
+    editor.edit(version, last);
+    expect(editor.getVisibleSnapshot()).toBe(visible);
+    expect(editor.cleanCheckpoint()).toBeNull();
+    update.mockResolvedValueOnce(note("a", "last"));
+    const release = editor.watchPendingWork(() => true);
+    const close = vi.fn();
+    await editor.runAfterSave(close);
+    expect(first).not.toHaveBeenCalled();
+    expect(last).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    release();
+    await editor.runAfterSave(close);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("persists the first real input once and drains edits received during creation", async () => {
+    const created = deferred<Note>();
+    const create = vi.fn(() => created.promise);
+    const update = vi.fn(async () => note("new", "second"));
+    const editor = createNoteSave({ create, update, read: vi.fn() });
+    editor.startBlank(0);
+    const version = editor.getSnapshot().editorVersion;
+    editor.edit(version, " ");
+    await editor.flush();
+    expect(create).not.toHaveBeenCalled();
+    editor.edit(version, "first");
+    const flush = editor.flush();
+    await Promise.resolve();
+    editor.edit(version, "second");
+    created.resolve(note("new", "first"));
+    expect(await flush).toBe(true);
+    expect(create).toHaveBeenCalledOnce();
+    expect(update).toHaveBeenCalledWith("new", "second", "hash:first");
+    expect(editor.getSnapshot()).toMatchObject({ composingNew: false, editorVersion: version, draft: null });
+  });
+
   it("debounces, serializes writes and keeps newer text pending until its own write succeeds", async () => {
     const { editor, edit, update } = setupEditor();
     const first = deferred<Note>();
@@ -213,18 +256,17 @@ describe("main store selection and history", () => {
 
   beforeEach(() => {
     vi.mocked(api.listNotes).mockResolvedValue([a, b, c]);
-    vi.mocked(api.getSidebarCounts).mockResolvedValue({ all: 3, pinned: 0, todos: 0, trash: 0 });
+    vi.mocked(api.getSidebarCounts).mockResolvedValue({ all: 3, untagged: 3, pinned: 0, todos: 0, trash: 0 });
     vi.mocked(api.listTagsWithCounts).mockResolvedValue([]);
     vi.mocked(api.listNoteRevisions).mockResolvedValue([]);
     vi.mocked(api.getNote).mockImplementation(async (id) => note(id));
   });
 
-  it("commits the last selection, ignores older background and revision reads, and resets editor identity", async () => {
+  it("commits the last selection, ignores older background reads and defers history, and resets editor identity", async () => {
     const { getState } = createNotesStore();
     await getState().refreshAll();
     const initialVersion = getState().editor.getSnapshot().editorVersion;
     const old = deferred<Note>();
-    const oldRevisions = deferred<NoteRevision[]>();
     const atB = deferred<Note>();
     vi.mocked(api.getNote).mockReturnValueOnce(old.promise).mockReturnValueOnce(atB.promise);
     const refresh = getState().refreshAll();
@@ -233,19 +275,34 @@ describe("main store selection and history", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(api.getNote).toHaveBeenLastCalledWith("b");
 
-    vi.mocked(api.listNoteRevisions).mockReturnValueOnce(oldRevisions.promise);
     await expect(getState().selectNote("c")).resolves.toBe(true);
     atB.resolve(b);
     old.resolve(note("a", "obsolete"));
     await refresh;
     await expect(selectB).resolves.toBe(false);
-    expect(getState()).toMatchObject({ selectedNoteId: "c", activeNote: { id: "c" }, revisions: [] });
+    expect(getState()).toMatchObject({ selectedNoteId: "c", activeNote: { id: "c" } });
     expect(getState().editor.getSnapshot().editorVersion).toBe(initialVersion + 1);
 
     await getState().selectNote("a");
-    oldRevisions.resolve([{ id: 1, noteId: "c", contentMd: "old", contentHash: "old", createdAt: 1 }]);
-    await Promise.resolve();
-    expect(getState().revisions).toEqual([]);
+    expect(api.listNoteRevisions).not.toHaveBeenCalled();
+  });
+
+  it("ignores an obsolete next page and avoids refreshing the sidebar when filtering", async () => {
+    const { getState } = createNotesStore();
+    const rows = Array.from({ length: 61 }, (_, i) => note(String(i)));
+    vi.mocked(api.listNotes).mockResolvedValueOnce(rows);
+    await getState().refreshAll();
+    expect(getState().notes).toHaveLength(60);
+    const page = deferred<Note[]>();
+    vi.mocked(api.listNotes).mockReturnValueOnce(page.promise).mockResolvedValueOnce([c]);
+    const next = getState().loadMore();
+    expect(api.listNotes).toHaveBeenLastCalledWith(expect.objectContaining({ after: { id: "59", time: 0, pinned: false } }));
+    await getState().setSearchQuery("c");
+    page.resolve([b]);
+    await next;
+    expect(getState()).toMatchObject({ notes: [c], hasMore: false, loadingMore: false, selectedNoteId: "0" });
+    expect(api.getSidebarCounts).toHaveBeenCalledOnce();
+    expect(api.listTagsWithCounts).toHaveBeenCalledOnce();
   });
 
   it("does not commit a delayed view change after a later note selection", async () => {

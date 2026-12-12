@@ -19,6 +19,7 @@ import { translate } from "@/i18n";
 import type { LanguageCode, SearchResult } from "@/types";
 
 export interface CommandActions {
+  find: () => void;
   newNote: () => void;
   toggleLeft: () => void;
   toggleRight: () => void;
@@ -35,7 +36,7 @@ interface CommandPaletteProps {
   open: boolean;
   language: LanguageCode;
   onClose: () => void;
-  onSelectNote: (noteId: string) => void;
+  onSelectNote: (noteId: string, query: string) => void;
   actions: CommandActions;
 }
 
@@ -53,6 +54,8 @@ export function CommandPalette({
   const t = useCallback((k: string) => translate(language, k), [language]);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState("");
   const [noteResults, setNoteResults] = useState<SearchResult[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -62,6 +65,8 @@ export function CommandPalette({
   useEffect(() => {
     if (open) {
       setQuery("");
+      setComposing(false);
+      setFailed(false);
       setSelectedIndex(0);
       setNoteResults([]);
       setTimeout(() => inputRef.current?.focus(), 20);
@@ -72,7 +77,7 @@ export function CommandPalette({
   const cleanQuery = isCommandOnly ? query.trimStart().slice(1).trim() : query.trim();
 
   useEffect(() => {
-    if (!open || isCommandOnly || !cleanQuery) {
+    if (!open || composing || isCommandOnly || !cleanQuery) {
       setNoteResults([]);
       return;
     }
@@ -86,14 +91,14 @@ export function CommandPalette({
           setSelectedIndex(0);
         }
       } catch (e) {
-        console.error(e);
+        if (!cancelled) setFailed(true);
       }
     }, 90);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, isCommandOnly, cleanQuery]);
+  }, [open, composing, isCommandOnly, cleanQuery]);
 
   const allActions: PaletteItem[] = useMemo(
     () => [
@@ -104,6 +109,14 @@ export function CommandPalette({
         shortcut: formatAccelerator("CmdOrCtrl+N"),
         icon: <FilePlus2 size={14} />,
         run: actions.newNote,
+      },
+      {
+        kind: "action",
+        id: "find",
+        label: t("write.find"),
+        shortcut: formatAccelerator("CmdOrCtrl+Shift+F"),
+        icon: <Search size={14} />,
+        run: actions.find,
       },
       {
         kind: "action",
@@ -190,20 +203,25 @@ export function CommandPalette({
     return [...noteItems, ...matchedActions];
   }, [allActions, cleanQuery, isCommandOnly, noteResults]);
 
+  useEffect(() => {
+    dialogRef.current?.querySelectorAll("[data-palette-result]")[selectedIndex]?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex, items]);
+
   const executeItem = useCallback(
     (item: PaletteItem | undefined) => {
       if (!item) return;
       dialogRef.current?.close();
       if (item.kind === "note") {
-        onSelectNote(item.note.id);
+        onSelectNote(item.note.id, cleanQuery);
       } else {
         item.run();
       }
     },
-    [onSelectNote]
+    [onSelectNote, cleanQuery]
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (composing || e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setSelectedIndex((i) => (items.length ? (i + 1) % items.length : 0));
@@ -233,7 +251,11 @@ export function CommandPalette({
             ref={inputRef}
             type="text"
             value={query}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
             onChange={(e) => {
+              setFailed(false);
+              if (e.target.value.trim() !== query.trim()) setNoteResults([]);
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
@@ -242,13 +264,14 @@ export function CommandPalette({
             className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--text-muted)]"
             style={{ color: "var(--text-primary)" }}
           />
-          <span className="kbd-pill">Esc</span>
+          <button type="button" aria-label={t("common.close")} data-tooltip={t("common.close")} onClick={onClose}
+            className="kbd-pill min-h-7 px-2 hover:bg-[var(--bg-hover)]">Esc</button>
         </div>
 
         <div className="fleeting-scroll max-h-[380px] overflow-y-auto p-2">
           {items.length === 0 ? (
             <div className="py-10 text-center text-[13px]" style={{ color: "var(--text-muted)" }}>
-              {t("command.noResults")}
+              {t(failed ? "list.failed" : "command.noResults")}
             </div>
           ) : (
             <div className="space-y-0.5">
@@ -259,7 +282,7 @@ export function CommandPalette({
                     <button
                       key={`n-${item.note.id}`}
                       type="button"
-                      onMouseEnter={() => setSelectedIndex(idx)}
+                      data-palette-result="" onMouseEnter={() => setSelectedIndex(idx)}
                       onClick={() => executeItem(item)}
                       className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors"
                       style={{
@@ -300,7 +323,7 @@ export function CommandPalette({
                   <button
                     key={`a-${item.id}`}
                     type="button"
-                    onMouseEnter={() => setSelectedIndex(idx)}
+                    data-palette-result="" onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
                     className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors"
                     style={{

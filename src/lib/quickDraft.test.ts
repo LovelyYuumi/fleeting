@@ -40,3 +40,27 @@ it("reports failed writes and lets the next flush retry", async () => {
   expect(await writer.flush("draft")).toBe(true);
   expect(status).toHaveBeenLastCalledWith("saved");
 });
+
+it("hides an untouched or already persisted draft without overwriting storage", async () => {
+  vi.useFakeTimers();
+  const write = vi.fn(async (_text: string) => {});
+  const writer = createDraftWriter(write, () => {});
+  expect(await writer.flushPending("")).toBe(true);
+  expect(write).not.toHaveBeenCalled();
+  writer.schedule("original");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(await writer.flushPending("original")).toBe(true);
+  expect(write.mock.calls).toEqual([["original"]]);
+});
+
+it("flushes immediately on dismissal and keeps failed drafts retryable", async () => {
+  vi.useFakeTimers();
+  const write = vi.fn(async (_text: string) => {}).mockRejectedValueOnce(new Error("full"));
+  const writer = createDraftWriter(write, () => {});
+  writer.schedule("before");
+  writer.schedule("latest");
+  expect(await writer.flushPending("latest")).toBe(false);
+  expect(await writer.flushPending("latest")).toBe(true);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(write.mock.calls).toEqual([["latest"], ["latest"]]);
+});

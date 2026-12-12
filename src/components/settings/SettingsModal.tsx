@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, BookOpen, FolderOpen, RotateCcw, Upload, X } from "lucide-react";
+import { Archive, BookOpen, DatabaseBackup, FolderOpen, FolderSync, RotateCcw, Upload, X } from "lucide-react";
+import { AutoBackup } from "./AutoBackup";
 import { ThemePicker } from "@/components/appearance/ThemePicker";
 import { AppUpdateSettings } from "@/components/update/AppUpdateNotice";
 import type { AppUpdateController } from "@/lib/appUpdate";
@@ -37,6 +38,8 @@ export function SettingsModal({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [recordingField, setRecordingField] = useState<"quick" | "main" | null>(null);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [report, setReport] = useState<string | null>(null);
+  const [systemError, setSystemError] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [themeSaveFailed, setThemeSaveFailed] = useState(false);
   const [replayingOnboarding, setReplayingOnboarding] = useState(false);
@@ -46,6 +49,8 @@ export function SettingsModal({
 
   useModalDialog(dialogRef, open, () => {
     setRecordingField(null);
+    setReport(null);
+    setSystemError(false);
     setShortcutError(null);
     setExportError(null);
     appearanceRequest.current += 1;
@@ -103,7 +108,34 @@ export function SettingsModal({
       if (!selected) return;
       const paths = Array.isArray(selected) ? selected : [selected];
       const res = await api.importMarkdownFiles(paths);
+      setReport(t("settings.importSummary", {
+        count: res.importedCount, skipped: res.skippedCount, missing: res.missingImages,
+      }));
       onNotesImported(res.importedCount);
+    } catch {
+      setReport(t("settings.importFailed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBackup = async (restore: boolean) => {
+    if (busy || !isTauriRuntime()) return;
+    setBusy(true);
+    setExportError(null);
+    setReport(null);
+    try {
+      const source = restore ? await api.pickDirectory(t("settings.backupSource")) : null;
+      if (restore && !source) return;
+      const parent = await api.pickDirectory(t("settings.backupDestination"));
+      if (!parent) return;
+      setReport(t("settings.verifying"));
+      const result = source ? await api.restoreBackupCopy(source, parent) : await api.createBackup(parent);
+      setReport(t(restore ? "settings.restored" : "settings.backedUp", {
+        count: result.noteCount, assets: result.attachmentCount, path: result.path,
+      }));
+    } catch {
+      setReport(t("settings.backupError"));
     } finally {
       setBusy(false);
     }
@@ -184,7 +216,7 @@ export function SettingsModal({
           </h1>
           <button
             type="button"
-            aria-label={t("common.close")}
+            aria-label={t("common.close")} data-shortcut="Esc"
             onClick={() => dialogRef.current?.close()}
             className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
@@ -284,8 +316,8 @@ export function SettingsModal({
                 </button>
                 <button
                   type="button"
-                  title={t("settings.resetDefault")}
-                  onClick={() => void patchSettings({ quickCaptureShortcut: "Control+Alt+N" })}
+                  aria-label={t("settings.resetDefault") + " · " + formatAccelerator("Control+Alt+N")}
+                  onClick={() => void patchSettings({ quickCaptureShortcut: "Control+Alt+N" }).catch(() => setShortcutError(t("settings.shortcutError")))}
                   className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
                   style={{ color: "var(--text-muted)" }}
                 >
@@ -316,8 +348,8 @@ export function SettingsModal({
                 </button>
                 <button
                   type="button"
-                  title={t("settings.resetDefault")}
-                  onClick={() => void patchSettings({ mainWindowShortcut: "Control+Alt+M" })}
+                  aria-label={t("settings.resetDefault") + " · " + formatAccelerator("Control+Alt+M")}
+                  onClick={() => void patchSettings({ mainWindowShortcut: "Control+Alt+M" }).catch(() => setShortcutError(t("settings.shortcutError")))}
                   className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
                   style={{ color: "var(--text-muted)" }}
                 >
@@ -339,8 +371,12 @@ export function SettingsModal({
               <label className="inline-flex cursor-pointer items-center gap-2">
                 <input
                   type="checkbox"
+                  aria-label={t("settings.autostart")}
                   checked={settings.autostart}
-                  onChange={(e) => void patchSettings({ autostart: e.target.checked })}
+                  onChange={(e) => {
+                    setSystemError(false);
+                    void patchSettings({ autostart: e.target.checked }).catch(() => setSystemError(true));
+                  }}
                   className="h-4 w-4 accent-[var(--accent)] cursor-pointer"
                 />
               </label>
@@ -354,6 +390,7 @@ export function SettingsModal({
               <BookOpen size={13} aria-hidden="true" />
               {t("settings.replayOnboarding")}
             </button>
+            {systemError && <p role="alert">{t("settings.systemError")}</p>}
             {replayFailed && (
               <p role="alert" className="text-[12px] text-[var(--danger)]">
                 {t("settings.replayOnboardingFailed")}
@@ -420,6 +457,21 @@ export function SettingsModal({
                 {t("settings.exportZip")}
               </button>
             </div>
+            <p className="mt-2 text-xs text-[var(--text-secondary)]">{t("settings.archiveScope")}</p>
+          </Section>
+
+          <Section title={t("settings.backup")}>
+            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{t("settings.backupScope")}</p>
+            <div className="backup-actions">
+              <button type="button" disabled={busy} onClick={() => void handleBackup(false)}>
+                <DatabaseBackup size={15} />{t("settings.createBackup")}
+              </button>
+              <button type="button" disabled={busy} onClick={() => void handleBackup(true)}>
+                <FolderSync size={15} />{t("settings.restoreCopy")}
+              </button>
+            </div>
+            <AutoBackup t={t} />
+            {report && <p role="status" className="select-text break-all text-[13px]">{report}</p>}
             {exportError && (
               <p role="alert" className="break-words text-[12px]" style={{ color: "var(--danger)" }}>
                 {exportError}

@@ -1,0 +1,68 @@
+.backup-actions, .backup-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.backup-actions button, .backup-choose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.backup-actions button { flex: 1; }
+.backup-actions svg, .backup-choose svg { flex: none; color: var(--accent); }
+.backup-actions button:hover, .backup-choose:hover { background: var(--bg-hover); }
+.backup-schedule {
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-sidebar);
+  padding-inline: 14px;
+}
+.backup-line { justify-content: space-between; padding-block: 12px; gap: 14px; }
+.backup-line + .backup-line { border-top: 1px solid var(--border-subtle); }
+.backup-line h3 { display: flex; align-items: center; gap: 7px; font-weight: 600; }
+.backup-line h3 svg { color: var(--accent); }
+.backup-frequency {
+  display: flex;
+  background: var(--bg-active);
+  border-radius: 9px;
+  padding: 3px;
+  gap: 2px;
+}
+.backup-frequency button {
+  min-width: 54px;
+  padding: 5px 10px;
+  font-weight: 500;
+  font-size: 12px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+}
+.backup-frequency button:hover { background: var(--bg-hover); }
+.backup-frequency button[aria-pressed=true] {
+  color: var(--accent);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-card);
+}
+.backup-location { min-width: 0; }
+.backup-location p, .backup-foot {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.backup-location p {
+  user-select: text;
+  overflow-wrap: anywhere;
+  margin-top: 2px;
+}
+.backup-line > button { flex-shrink: 0; }
+.backup-foot { padding-block: 10px; }
+.backup-foot button, .backup-location .backup-attention { color: var(--accent); font-weight: 500; }
+.backup-error { color: var(--danger); }
+.backup-schedule button:disabled, .backup-actions button:disabled { opacity: .55; }

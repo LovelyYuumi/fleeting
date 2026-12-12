@@ -1,10 +1,10 @@
 use super::{Database, INITIALIZED_KEY};
 use crate::error::AppResult;
 use crate::models::AppSettings;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 const SETTINGS_KEY: &str = "app_settings_json";
-const DRAFT_KEY: &str = "quick_capture_draft";
+pub(super) const DRAFT_KEY: &str = "quick_capture_draft";
 const ONBOARDING_KEY: &str = "onboarding_pending";
 
 impl Database {
@@ -59,7 +59,7 @@ impl Database {
                 params![SETTINGS_KEY],
                 |row| row.get(0),
             )
-            .ok();
+            .optional()?;
 
         match raw {
             Some(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
@@ -86,7 +86,7 @@ impl Database {
                 params![DRAFT_KEY],
                 |row| row.get(0),
             )
-            .ok();
+            .optional()?;
         Ok(val.unwrap_or_default())
     }
 

@@ -1,4 +1,5 @@
 mod attachments;
+mod backup;
 mod commands;
 mod db;
 mod error;
@@ -37,6 +38,36 @@ pub fn run() {
                 Database::open(data_dir).expect("Failed to initialize Fleeting database");
             let settings = database.get_settings().unwrap_or_default();
             app.manage(database);
+
+            #[cfg(target_os = "macos")]
+            {
+                // AppKit's built-in Quit terminates before Tauri can await renderer saves.
+                // Route the default application menu's final item through RequestExit.
+                let menu = Menu::default(app.handle())?;
+                if let Some(submenu) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+                    if let Some(last) = submenu.items()?.len().checked_sub(1) {
+                        submenu.remove_at(last)?;
+                    }
+                    let label = if settings.language == "zh-CN" {
+                        "退出 Fleeting"
+                    } else {
+                        "Quit Fleeting"
+                    };
+                    submenu.append(&MenuItem::with_id(
+                        app,
+                        "fleeting-quit",
+                        label,
+                        true,
+                        Some("Cmd+Q"),
+                    )?)?;
+                }
+                app.set_menu(menu)?;
+                app.on_menu_event(|app, event| {
+                    if event.id().as_ref() == "fleeting-quit" {
+                        app.exit(0);
+                    }
+                });
+            }
 
             // Register global shortcuts (warn instead of crashing if shortcut is occupied by another app)
             if let Err(err) = windows::register_global_shortcuts(
@@ -122,9 +153,17 @@ pub fn run() {
                 WindowEvent::CloseRequested { api, .. } => {
                     if update.is_some_and(|state| state.fenced()) {
                         api.prevent_close();
-                    } else if matches!(window.label(), "main" | "quick") {
+                    } else if window.label() == "main" {
                         api.prevent_close();
                         let _ = window.hide();
+                    } else if window.label() == "quick" || window.label().starts_with("pin-") {
+                        api.prevent_close();
+                        let _ = tauri::Emitter::emit_to(
+                            window,
+                            window.label(),
+                            "fleeting://request-close",
+                            (),
+                        );
                     }
                 }
                 WindowEvent::Destroyed => {
@@ -137,6 +176,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
+            backup::create_backup,
+            backup::restore_backup_copy,
             commands::set_onboarding_pending,
             commands::write_editor_clipboard,
             commands::create_note,
@@ -153,12 +194,15 @@ pub fn run() {
             commands::list_tags_with_counts,
             commands::rename_tag,
             commands::list_note_revisions,
+            commands::get_revision_content,
             commands::restore_note_revision,
             commands::save_image_attachment,
             commands::read_attachment_data_url,
-            commands::cleanup_orphan_attachments,
             commands::get_settings,
             commands::update_settings,
+            commands::commit_quick_capture,
+            commands::note_references,
+            commands::save_original_image,
             commands::get_draft,
             commands::save_draft,
             commands::toggle_quick_capture,
@@ -180,9 +224,8 @@ pub fn run() {
         .run(|app, event| {
             if let RunEvent::ExitRequested { code, api, .. } = event {
                 if code != Some(RESTART_EXIT_CODE)
-                    && app
-                        .try_state::<updater::UpdateState>()
-                        .is_some_and(|state| state.fenced())
+                    && app.try_state::<updater::UpdateState>().is_some()
+                    && !updater::handle_exit(app)
                 {
                     api.prevent_exit();
                 }

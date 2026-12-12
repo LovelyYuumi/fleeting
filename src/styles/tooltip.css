@@ -1,0 +1,43 @@
+#fleeting-tooltip {
+  position: fixed;
+  inset: auto;
+  z-index: 10000;
+  width: max-content;
+  /* WKWebView can stretch a grid popover's default fit-content height to the viewport. */
+  height: auto;
+  margin: 0;
+  padding: 6px 10px;
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto;
+  align-items: center;
+  row-gap: 3px;
+  pointer-events: none;
+  user-select: none;
+  border: 1px solid color-mix(in srgb, var(--bg-canvas) 14%, transparent);
+  border-radius: 9px;
+  background: var(--text-primary);
+  color: var(--bg-canvas);
+  box-shadow: 0 3px 10px #0002, 0 1px 2px #0001;
+  font: 550 12.5px/1.45 var(--font-sans);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+#fleeting-tooltip kbd {
+  margin-left: 10px;
+  justify-self: end;
+  font: 500 11.5px/1.45 var(--font-sans);
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, currentColor 19%, transparent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+#fleeting-tooltip small {
+  grid-column: 1 / -1;
+  font: 400 12px/1.5 var(--font-sans);
+  opacity: .85;
+}
+#fleeting-tooltip :empty { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  #fleeting-tooltip { animation: tip-in 85ms ease-out; }
+}
+@keyframes tip-in { from { opacity: 0; } }

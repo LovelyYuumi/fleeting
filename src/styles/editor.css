@@ -234,3 +234,11 @@
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
+
+/* Give a short first paragraph a title hierarchy without altering the Markdown. */
+.workspace-editor .ProseMirror > p:first-child:not(.is-editor-empty):not(:only-child) {
+  font-size: 1.45em;
+  font-weight: 650;
+  line-height: 1.45;
+  margin-bottom: .85em;
+}

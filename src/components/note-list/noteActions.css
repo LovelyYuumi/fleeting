@@ -1,0 +1,53 @@
+.note-actions-trigger {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--text-secondary);
+  border-radius: 8px;
+}
+.note-actions-trigger:hover { background: var(--bg-hover); }
+.note-actions-trigger[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.note-actions-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 50;
+  width: max-content;
+  min-width: 220px;
+  max-width: calc(100vw - 16px);
+  height: auto;
+  padding: 5px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float), var(--shadow-card);
+}
+.note-actions-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+  border-radius: 7px;
+}
+.note-actions-menu button + button { margin-top: 2px; }
+.note-actions-menu kbd {
+  margin-left: auto;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font: 500 11.5px/1.4 var(--font-sans);
+}
+.note-actions-menu button[data-danger] { color: var(--danger); }
+.note-actions-menu button:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+  outline-offset: -2px;
+}
+.note-actions-menu button[data-danger]:is(:hover, :focus-visible) { background: var(--danger-soft); }
+.note-actions-menu button:focus-visible { outline: 1px solid var(--focus-ring); }

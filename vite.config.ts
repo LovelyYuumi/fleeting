@@ -30,5 +30,15 @@ export default defineConfig({
   },
   build: {
     target: "es2022",
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          syntax: ["lowlight", "highlight.js/lib/core", ...["javascript", "typescript", "rust", "python",
+            "css", "xml", "sql", "bash", "json"].map(name => "highlight.js/lib/languages/" + name)],
+          react: ["react", "react-dom/client"],
+          prosemirror: ["@tiptap/pm/state", "@tiptap/pm/view", "@tiptap/pm/model", "@tiptap/pm/transform"],
+        },
+      },
+    },
   },
 });

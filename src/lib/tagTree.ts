@@ -13,64 +13,25 @@ export interface TagTreeNode {
 }
 
 export function buildTagTree(tags: TagCount[]): TagTreeNode[] {
-  const rootMap = new Map<string, TagTreeNode>();
-
-  const ensureNode = (
-    map: Map<string, TagTreeNode>,
-    label: string,
-    fullPath: string
-  ): TagTreeNode => {
-    let existing = map.get(label);
-    if (!existing) {
-      existing = {
-        label,
-        fullPath,
-        directCount: 0,
-        totalCount: 0,
-        children: [],
-      };
-      map.set(label, existing);
-    }
-    return existing;
-  };
-
-  for (const item of tags) {
-    const segments = item.name.split("/").filter(Boolean);
-    if (segments.length === 0) continue;
-
-    let currentMap = rootMap;
-    let accumulated = "";
-    let lastNode: TagTreeNode | null = null;
-
-    for (const seg of segments) {
-      accumulated = accumulated ? `${accumulated}/${seg}` : seg;
-      const node = ensureNode(currentMap, seg, accumulated);
-      node.totalCount += item.count;
-      lastNode = node;
-
-      // Index children into temporary map via lookup on array
-      const nextMap = new Map<string, TagTreeNode>();
-      for (const child of node.children) {
-        nextMap.set(child.label, child);
+  const roots: TagTreeNode[] = [];
+  const byPath = new Map<string, TagTreeNode>();
+  for (const tag of tags) {
+    let path = "";
+    let siblings = roots;
+    for (const label of tag.name.split("/").filter(Boolean)) {
+      path = path ? path + "/" + label : label;
+      let node = byPath.get(path);
+      if (!node) {
+        node = { label, fullPath: path, directCount: 0, totalCount: 0, children: [] };
+        byPath.set(path, node);
+        siblings.push(node);
       }
-      currentMap = new Proxy(nextMap, {
-        get(target, prop, receiver) {
-          if (prop === "set") {
-            return (k: string, v: TagTreeNode) => {
-              if (!target.has(k)) {
-                node.children.push(v);
-              }
-              return target.set(k, v);
-            };
-          }
-          const val = Reflect.get(target, prop, receiver);
-          return typeof val === "function" ? val.bind(target) : val;
-        },
-      });
-    }
-
-    if (lastNode) {
-      lastNode.directCount += item.count;
+      if (tag.totalCount === undefined) node.totalCount += tag.count;
+      if (path === tag.name) {
+        node.directCount = tag.count;
+        if (tag.totalCount !== undefined) node.totalCount = tag.totalCount;
+      }
+      siblings = node.children;
     }
   }
 
@@ -82,5 +43,5 @@ export function buildTagTree(tags: TagCount[]): TagTreeNode[] {
     return nodes;
   };
 
-  return sortRecursive(Array.from(rootMap.values()));
+  return sortRecursive(roots);
 }

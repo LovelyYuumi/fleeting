@@ -41,6 +41,14 @@ pub struct NoteSummary {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct NoteCursor {
+    pub pinned: bool,
+    pub time: i64,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct NoteFilter {
     /// "all" | "pinned" | "todos" | "trash"
     pub view: Option<String>,
@@ -49,6 +57,7 @@ pub struct NoteFilter {
     /// "updated" | "created"
     pub sort_by: Option<String>,
     pub query: Option<String>,
+    pub since: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +75,7 @@ pub struct SearchResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TagCount {
+    pub total_count: i64,
     pub name: String,
     pub count: i64,
 }
@@ -73,6 +83,7 @@ pub struct TagCount {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidebarCounts {
+    pub untagged: i64,
     pub all: i64,
     pub pinned: i64,
     pub todos: i64,
@@ -120,7 +131,7 @@ impl Default for AppSettings {
             theme: "system".to_string(),
             theme_motion: default_theme_motion(),
             language: "zh-CN".to_string(),
-            font_size: 15,
+            font_size: 16,
             quick_capture_shortcut: "Control+Alt+N".to_string(),
             main_window_shortcut: "Control+Alt+M".to_string(),
             autostart: false,
@@ -165,6 +176,7 @@ pub struct ExportResult {
 pub struct ImportResult {
     pub imported_count: usize,
     pub skipped_count: usize,
+    pub missing_images: usize,
     pub note_ids: Vec<String>,
 }
 

@@ -57,7 +57,6 @@ export function ThemePopover({
       <button
         ref={triggerRef}
         type="button"
-        title={label}
         aria-label={label}
         aria-haspopup="dialog"
         popoverTarget={id}

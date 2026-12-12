@@ -29,13 +29,9 @@ impl Database {
             attachments_dir,
         };
         db.init_schema()?;
-        // Check user data before the welcome note and its marker create it.
         let fresh_install = db.is_fresh_install()?;
         db.initialize_onboarding(fresh_install)?;
-        if fresh_install {
-            db.seed_welcome_note()?;
-        }
-        // Also mark legacy installs so removing their last note cannot trigger seeding.
+        db.refresh_writing_metadata()?;
         db.mark_initialized()?;
         Ok(db)
     }
@@ -122,6 +118,17 @@ impl Database {
                 FOREIGN KEY (attachment_id) REFERENCES attachments(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS daily_notes (
+                day TEXT PRIMARY KEY,
+                note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS quick_commits (
+                request_id TEXT PRIMARY KEY,
+                note_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
@@ -136,6 +143,7 @@ impl Database {
                 tokenize='unicode61'
             );
 
+            CREATE INDEX IF NOT EXISTS idx_active_order ON notes(is_pinned DESC, updated_at DESC, id DESC) WHERE deleted_at IS NULL;
             CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_notes_deleted ON notes(deleted_at);
             CREATE INDEX IF NOT EXISTS idx_notes_pinned ON notes(is_pinned DESC, updated_at DESC);
@@ -143,34 +151,6 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag_id);
             "#,
         )?;
-        Ok(())
-    }
-
-    fn seed_welcome_note(&self) -> AppResult<()> {
-        let welcome_md = r#"# 欢迎使用 Fleeting（闪念）
-
-把一闪而过的想法，温柔而迅速地留下来。
-
-## 核心快捷方式
-- **全局唤出 / 隐藏悬浮速记窗**：macOS `⌃⌥N` / Windows `Ctrl+Alt+N`
-- **全局唤出 / 隐藏主窗口**：macOS `⌃⌥M` / Windows `Ctrl+Alt+M`
-- **展开 / 折叠左栏与右栏**：`⌘B` / `⌥⌘B`（Windows `Ctrl+B` / `Ctrl+Alt+B`）
-- **专注写作模式**：`⌘\`（Windows `Ctrl+\`）
-- **命令面板全局秒搜**：`⌘K`（Windows `Ctrl+K`）
-- **快捷键速查卡片**：`⌘/`（Windows `Ctrl+/`）
-
-## 试试这些顺手能力
-- [x] 按下全局快捷键体验 0.5 秒悬浮速记
-- [ ] 输入 `#` 自动创建多级标签，比如 #入门/指南 #灵感
-- [ ] 直接 `Cmd/Ctrl + V` 粘贴一张截图进笔记
-- [ ] 点击右上角 📌 把一条待办「钉在桌面」
-
-> 所有数据完全存储在你本地的 SQLite 数据库中，随时可一键导出标准 Markdown。
-
-#入门/指南 #闪念
-"#;
-        let note = self.create_note(welcome_md)?;
-        self.toggle_pin_note(&note.id, Some(true))?;
         Ok(())
     }
 
@@ -210,7 +190,7 @@ mod tests {
 
         let db = open();
         assert!(db.needs_onboarding().unwrap());
-        assert_eq!(db.get_sidebar_counts().unwrap().all, 1);
+        assert_eq!(db.get_sidebar_counts().unwrap().all, 0);
         drop(db);
 
         let db = open();
@@ -220,7 +200,7 @@ mod tests {
 
         let db = open();
         assert!(!db.needs_onboarding().unwrap());
-        assert_eq!(db.get_sidebar_counts().unwrap().all, 1);
+        assert_eq!(db.get_sidebar_counts().unwrap().all, 0);
     }
 
     #[test]

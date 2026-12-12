@@ -6,16 +6,17 @@ export interface OutlineHeading {
 
 export function extractOutline(markdown: string): OutlineHeading[] {
   const headings: OutlineHeading[] = [];
-  let inFence = false;
+  let fence: string | undefined;
   let idx = 0;
 
   for (const line of markdown.split(/\r?\n/)) {
     const trimmed = line.trimStart();
-    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-      inFence = !inFence;
+    const marker = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
       continue;
     }
-    if (inFence) continue;
+    if (marker) { fence = marker[1]; continue; }
 
     const match = trimmed.match(/^(#{1,4})\s+(.+?)\s*#*$/);
     if (match) {

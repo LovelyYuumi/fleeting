@@ -27,15 +27,15 @@
 
   --text-primary: light-dark(#23201c, #ece7df);
   --text-secondary: light-dark(#6b645b, #a39b91);
-  --text-muted: light-dark(#9a9287, #726b63);
+  --text-muted: light-dark(#655f57, #b5afa3);
 
   /* Cinnabar / Warm Terracotta Accent */
-  --accent: light-dark(#c85a32, #e07a52);
+  --accent: light-dark(#9d4426, #ed936d);
   --accent-hover: light-dark(#b34d28, #ea8b66);
   --accent-soft: light-dark(rgba(200, 90, 50, 0.11), rgba(224, 122, 82, 0.17));
   --accent-ring: light-dark(rgba(200, 90, 50, 0.28), rgba(224, 122, 82, 0.35));
-  --focus-ring: var(--accent-ring);
-  --on-accent: #fff;
+  --focus-ring: var(--accent);
+  --on-accent: light-dark(#fff, #29160d);
 
   --success: light-dark(#3b7a57, #68b087);
   --danger: light-dark(#c93b3b, #e56b6b);
@@ -43,14 +43,8 @@
   --on-danger: #fff;
 
   /* Shadows */
-  --shadow-card: light-dark(
-    0 1px 2px rgba(35, 32, 28, 0.05),
-    0 1px 2px rgba(0, 0, 0, 0.25)
-  );
-  --shadow-float: light-dark(
-    0 14px 40px -8px rgba(35, 32, 28, 0.18),
-    0 16px 44px -8px rgba(0, 0, 0, 0.56)
-  );
+  --shadow-card: 0 1px 2px light-dark(rgba(35, 32, 28, 0.05), rgba(0, 0, 0, 0.25));
+  --shadow-float: 0 14px 40px -8px light-dark(rgba(35, 32, 28, 0.18), rgba(0, 0, 0, 0.56));
 
   /* Scrollbars (>= 3:1 contrast against warm paper / warm charcoal) */
   --scrollbar-thumb: light-dark(#8b8378, #7b746b);
@@ -62,7 +56,7 @@
   --font-serif: "New York", "Songti SC", "STSong", Georgia, serif;
   --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", ui-monospace, Menlo, Consolas, monospace;
 
-  --editor-font-size: 15px;
+  --editor-font-size: 16px;
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;

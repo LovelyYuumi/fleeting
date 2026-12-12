@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Columns2,
-  Download,
   ExternalLink,
   Feather,
   Maximize2,
@@ -12,9 +11,12 @@ import {
   RotateCcw,
   Search,
   Settings,
-  Trash2,
   Zap,
 } from "lucide-react";
+import { NoteActions } from "@/components/note-list/NoteActions";
+import { PaneDrawer } from "@/components/common/PaneDrawer";
+import { workspaceLayout } from "@/lib/workspaceLayout";
+import { WorkspaceNav } from "@/components/WorkspaceNav";
 import { Sidebar } from "@/components/sidebar/Sidebar";
 import { NoteList } from "@/components/note-list/NoteList";
 import { InspectorPanel } from "@/components/inspector/InspectorPanel";
@@ -30,6 +32,7 @@ import { ThemeAtmosphere } from "@/components/appearance/ThemeAtmosphere";
 import { oppositeColorScheme } from "@/lib/appearance";
 import { useAppUpdate } from "@/components/update/useAppUpdate";
 import { useUpdateParticipation } from "@/components/update/useUpdateParticipation";
+import { isDismissKey } from "@/lib/dismissShortcut";
 import { errorReason } from "@/lib/noteSave";
 import { api, currentWindowLabel, disposeTauriListeners, isTauriRuntime } from "@/lib/tauri";
 import { formatAccelerator, formatDateTime, isMac } from "@/lib/platform";
@@ -43,18 +46,19 @@ export function MainWindow() {
     appInfo,
     loaded: settingsLoaded,
     loadSettings,
-    applyExternalSettings,
     patchSettings,
-    toggleLeftSidebar,
-    toggleListPane,
+    toggleLeftSidebar: toggleLeftPreference,
+    toggleListPane: toggleListPreference,
     toggleRightSidebar,
     toggleFocusMode,
+    focusModeBackup,
   } = useSettingsStore();
 
   const {
     notes,
     selectedNoteId,
-    revisions,
+    days, openFilters,
+    hasMore, loadMore, loadingMore, loadingResults, resultsError,
     counts,
     tags,
     view,
@@ -65,7 +69,6 @@ export function MainWindow() {
     toastMessage,
     refreshAll,
     refreshSummariesOnly,
-    selectNote,
     selectNoteAndReveal,
     setView,
     setTagFilter,
@@ -89,30 +92,49 @@ export function MainWindow() {
     [language]
   );
 
+  const [undoDelete, setUndoDelete] = useState<string | null>(null);
+  useEffect(() => {
+    if (!undoDelete) return;
+    const timeout = setTimeout(() => setUndoDelete(null), 6000);
+    return () => clearTimeout(timeout);
+  }, [undoDelete]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const onboardingPresented = useRef(false);
+  const [dismissed, setDismissed] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<
     | { kind: "emptyTrash" }
     | { kind: "permanentDelete"; noteId: string; title: string }
     | null
   >(null);
-  const [leftWidth, setLeftWidth] = useState(216);
+  const [leftWidth, setLeftWidth] = useState(192);
   const [listWidth, setListWidth] = useState(280);
   const [draggingPane, setDraggingPane] = useState<"left" | "list" | null>(null);
 
+  const [windowWidth, setWindowWidth] = useState(window.innerWidth);
+  const [drawer, setDrawer] = useState<"left" | "list" | null>(null);
+  const layout = workspaceLayout(windowWidth, leftWidth, listWidth, settings.leftSidebarOpen, settings.listPaneOpen, settings.rightSidebarOpen);
   useEffect(() => {
-    if (!appInfo?.needsOnboarding || onboardingPresented.current || settingsOpen ||
-      paletteOpen || shortcutsOpen || confirmState !== null) return;
-    onboardingPresented.current = true;
-    setOnboardingOpen(true);
-  }, [appInfo, settingsOpen, paletteOpen, shortcutsOpen, confirmState]);
+    const resize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  useEffect(() => {
+    if ((drawer === "left" && layout.leftDocked) || (drawer === "list" && layout.listDocked)) setDrawer(null);
+  }, [drawer, layout.leftDocked, layout.listDocked]);
+  const toggleLeftSidebar = useCallback(() => {
+    if (layout.leftDocked) toggleLeftPreference();
+    else setDrawer("left");
+  }, [layout.leftDocked, toggleLeftPreference]);
+  const toggleListPane = useCallback(() => {
+    if (layout.listDocked) toggleListPreference();
+    else setDrawer("list");
+  }, [layout.listDocked, toggleListPreference]);
 
   const replayOnboarding = async () => {
     if (isTauriRuntime()) await api.setOnboardingPending(true);
-    onboardingPresented.current = true;
+    setDrawer(null);
     setSettingsOpen(false);
     setOnboardingOpen(true);
   };
@@ -120,19 +142,20 @@ export function MainWindow() {
   const completeOnboarding = async () => {
     if (isTauriRuntime()) await api.setOnboardingPending(false);
     setOnboardingOpen(false);
+    setDismissed(true);
   };
 
   const startResize = useCallback(
     (pane: "left" | "list", startX: number) => {
-      const originWidth = pane === "left" ? leftWidth : listWidth;
+      const originWidth = pane === "left" ? layout.leftWidth : layout.listWidth;
       setDraggingPane(pane);
 
       const onPointerMove = (e: PointerEvent) => {
         const delta = e.clientX - startX;
         if (pane === "left") {
-          setLeftWidth(Math.max(176, Math.min(290, originWidth + delta)));
+          setLeftWidth(Math.max(176, Math.min(layout.maxLeft, originWidth + delta)));
         } else {
-          setListWidth(Math.max(228, Math.min(390, originWidth + delta)));
+          setListWidth(Math.max(228, Math.min(layout.maxList, originWidth + delta)));
         }
       };
 
@@ -140,18 +163,21 @@ export function MainWindow() {
         setDraggingPane(null);
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onPointerUp);
+        window.removeEventListener("pointercancel", onPointerUp);
       };
 
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointercancel", onPointerUp);
     },
-    [leftWidth, listWidth]
+    [layout.leftWidth, layout.listWidth, layout.maxLeft, layout.maxList]
   );
 
   const editorRef = useRef<MarkdownEditorHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const saveState = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
+  const saveState = useSyncExternalStore(editor.subscribe, editor.getVisibleSnapshot);
   const { note: activeNote, editorVersion } = saveState;
+  useEffect(() => editor.watchPendingWork(() => editorRef.current?.hasPendingUpdateWork() ?? false), [editor]);
   const update = useAppUpdate();
   const isUpdateFrozen = useUpdateParticipation({
     hasPendingWork: () => editorRef.current?.hasPendingUpdateWork() ?? false,
@@ -160,12 +186,31 @@ export function MainWindow() {
 
   const runAction = useCallback(async (action: () => Promise<unknown>) => {
     if (isUpdateFrozen()) return;
+    if (editorRef.current?.hasPendingUpdateWork()) {
+      showToast(t("editor.pending"));
+      return;
+    }
     try {
       await action();
     } catch (error) {
       showToast(t("editor.actionFailed", { reason: errorReason(error) }));
     }
   }, [isUpdateFrozen, showToast, t]);
+
+  const openNote = useCallback((id: string, query = "", task?: {ordinal: number; count: number; hash: string}) => {
+    void runAction(async () => {
+      if (!await selectNoteAndReveal(id)) { showToast(t("editor.noteUnavailable")); return; }
+      requestAnimationFrame(() => {
+        const note = editor.getSnapshot().note;
+        if (note?.id !== id) return;
+        if (task) {
+          if (note.contentHash !== task.hash || !editorRef.current?.task(task.ordinal, task.count)) {
+            showToast(t("desk.changed"));
+          }
+        } else if (query.trim()) editorRef.current?.find(query.trim());
+      });
+    });
+  }, [editor, runAction, selectNoteAndReveal, showToast, t]);
 
   const afterSave = useCallback((action: () => Promise<unknown>) =>
     runAction(() => editor.runAfterSave(() => isUpdateFrozen() ? undefined : action())), [editor, isUpdateFrozen, runAction]);
@@ -180,15 +225,23 @@ export function MainWindow() {
     const label = currentWindowLabel();
     return disposeTauriListeners(
       api.onNotesChanged((ev) => {
-        if (ev.sourceWindow !== null && ev.sourceWindow === label) void refreshSummariesOnly();
-        else void refreshAll();
+        if (ev.sourceWindow === label) return;
+        void refreshAll();
       }),
-      api.onSettingsChanged(applyExternalSettings),
-      api.onSelectNote((id) => void runAction(() => selectNoteAndReveal(id))),
+      api.onExitBlocked(() => showToast(t("editor.exitBlocked"))),
+      api.onSelectNote((id) => void runAction(async () => {
+        if (!(await selectNoteAndReveal(id))) {
+          showToast(t("quick.revealFailed"));
+          return;
+        }
+        requestAnimationFrame(() => {
+          if (editor.getSnapshot().note?.id === id) editorRef.current?.focus("end");
+        });
+      })),
     );
-  }, [refreshAll, refreshSummariesOnly, applyExternalSettings, runAction, selectNoteAndReveal]);
+  }, [refreshAll, runAction, selectNoteAndReveal, editor, showToast, t]);
 
-  const handleEditorChange = useCallback((md: string) => {
+  const handleEditorChange = useCallback((md: () => string) => {
     editor.edit(editorVersion, md);
   }, [editor, editorVersion]);
 
@@ -213,11 +266,15 @@ export function MainWindow() {
   }, [editor, showToast, t]);
 
   const handleCreateNote = useCallback(() => runAction(async () => {
-    const created = await createNewNote("");
+    const created = await createNewNote();
     if (created) setTimeout(() => {
-      if (editor.getSnapshot().note?.id === created.id) editorRef.current?.focus("start");
+      if (editor.getSnapshot().composingNew) editorRef.current?.focus("start");
     }, 40);
   }), [createNewNote, editor, runAction]);
+
+  const moveToTrash = useCallback((id: string) => runAction(async () => {
+    if (await softDelete(id)) setUndoDelete(id);
+  }), [runAction, softDelete]);
 
   const handleRequestEmptyTrash = useCallback(() => {
     setConfirmState({ kind: "emptyTrash" });
@@ -245,13 +302,34 @@ export function MainWindow() {
     if (activeNote && await restoreRevision(activeNote.id, revisionId)) showToast(t("inspector.restoredToast"));
   }), [activeNote, restoreRevision, runAction, showToast, t]);
 
+  useEffect(() => {
+    if (!focusModeBackup) return;
+    const exitFocus = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !isDismissKey(e, isMac()) || document.querySelector("dialog[open]")) return;
+      if (e.target instanceof Element && e.target.closest('input, textarea, [popover], [role="menu"], [role="combobox"][aria-expanded="true"]')) return;
+      if (editorRef.current?.hasPendingUpdateWork()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleFocusMode();
+    };
+    document.addEventListener("keydown", exitFocus, true);
+    return () => document.removeEventListener("keydown", exitFocus, true);
+  }, [focusModeBackup, toggleFocusMode]);
+
   // Full keyboard-first shortcut bindings (Blueprint 2.5)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (onboardingOpen || e.isComposing) return;
+      if (paletteOpen || settingsOpen || shortcutsOpen || onboardingOpen || drawer || confirmState ||
+          e.defaultPrevented || e.isComposing || e.getModifierState("AltGraph") ||
+          document.querySelector("dialog[open]") || (e.target instanceof Element && e.target.closest('dialog, [role="combobox"][aria-expanded="true"]'))) return;
       const mod = isMac() ? e.metaKey : e.ctrlKey;
-      const key = e.key.toLowerCase();
+      const key = e.altKey && /^Key[BP]$/.test(e.code) ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
 
+      if (mod && e.shiftKey && !e.altKey && key === "f" && editorRef.current) {
+        e.preventDefault();
+        editorRef.current.find();
+        return;
+      }
       // Command Palette: Cmd/Ctrl + K
       if (mod && !e.shiftKey && !e.altKey && key === "k") {
         e.preventDefault();
@@ -320,8 +398,11 @@ export function MainWindow() {
       // Focus Search: Cmd/Ctrl + F
       if (mod && !e.shiftKey && !e.altKey && key === "f") {
         e.preventDefault();
-        if (!settings.listPaneOpen) toggleListPane();
-        setTimeout(() => searchInputRef.current?.focus(), 30);
+        if (!layout.listDocked || !settings.listPaneOpen) toggleListPane();
+        requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
         return;
       }
 
@@ -360,7 +441,7 @@ export function MainWindow() {
         const inEditor = Boolean(document.activeElement?.closest(".ProseMirror"));
         if (tag !== "input" && tag !== "textarea" && !inEditor) {
           e.preventDefault();
-          void runAction(() => softDelete(activeNote.id));
+          void moveToTrash(activeNote.id);
           return;
         }
       }
@@ -385,11 +466,11 @@ export function MainWindow() {
     afterSave,
     exportMarkdown,
     handleCreateNote,
-    onboardingOpen,
+    onboardingOpen, settingsOpen, shortcutsOpen, paletteOpen, drawer, confirmState,
     runAction,
     selectAdjacentNote,
-    settings.listPaneOpen,
-    softDelete,
+    settings.listPaneOpen, layout.listDocked,
+    moveToTrash,
     toggleFocusMode,
     toggleLeftSidebar,
     toggleListPane,
@@ -400,6 +481,7 @@ export function MainWindow() {
   const commandActions: CommandActions = useMemo(
     () => ({
       newNote: () => void handleCreateNote(),
+      find: () => requestAnimationFrame(() => editorRef.current?.find()),
       toggleLeft: toggleLeftSidebar,
       toggleRight: toggleRightSidebar,
       toggleList: toggleListPane,
@@ -427,6 +509,70 @@ export function MainWindow() {
     ]
   );
 
+  const sidebar = (
+    <Sidebar
+      width={drawer === "left" ? 240 : layout.leftWidth}
+      version={appInfo?.version}
+      counts={counts}
+      tags={tags}
+      activeView={view}
+      selectedTag={selectedTag}
+      language={language}
+      onSelectView={(v) => { setDrawer(null); void runAction(() => setView(v)); }}
+      onSelectTag={(tag) => { setDrawer(null); void runAction(() => setTagFilter(tag)); }}
+      onRenameTag={(oldName, newName) => void runAction(() => renameTag(oldName, newName))}
+      theme={settings.theme}
+      themeMotion={settings.themeMotion}
+      onThemeChange={(theme) => patchSettings({ theme })}
+      onThemeMotionChange={(themeMotion) => patchSettings({ themeMotion })}
+      onOpenSettings={() => { setDrawer(null); setSettingsOpen(true); }}
+      onOpenShortcuts={() => { setDrawer(null); setShortcutsOpen(true); }}
+    />
+  );
+  const noteList = (
+    <NoteList
+      ref={searchInputRef}
+      width={drawer === "list" ? 304 : layout.listWidth}
+      hasMore={hasMore}
+      loadingMore={loadingMore}
+      loadingResults={loadingResults}
+      resultsError={resultsError}
+      onLoadMore={() => void loadMore()}
+      onRetry={() => void refreshSummariesOnly()}
+      notes={notes}
+      selectedNoteId={selectedNoteId}
+      view={view}
+      selectedTag={selectedTag}
+      sortBy={sortBy}
+      searchQuery={searchQuery}
+      language={language}
+      onSelectNote={(id) => { setDrawer(null); openNote(id, searchQuery); }}
+      onSelectTag={(tag) => { setDrawer(null); void runAction(() => setTagFilter(tag)); }}
+      onChangeSort={(sort) => void setSortBy(sort)}
+      onChangeSearch={(query) => void setSearchQuery(query)}
+      onLeaveSearch={() => {
+        setDrawer(null);
+        searchInputRef.current?.blur();
+        requestAnimationFrame(() => editorRef.current?.focus());
+      }}
+      onTogglePin={(id) => void runAction(() => togglePin(id))}
+      onPinToDesktop={(id) => isTauriRuntime() && void afterSave(() => api.openPinnedNote(id))}
+      onExportNote={(id) => void exportMarkdown(id)}
+      onSoftDelete={(id) => void moveToTrash(id)}
+      onRestore={(id) => void runAction(() => restoreNote(id))}
+      onPermanentDelete={handleRequestPermanentDelete}
+      onEmptyTrash={handleRequestEmptyTrash}
+    />
+  );
+  const inspector = (
+    <InspectorPanel
+      note={activeNote}
+      language={language}
+      onJumpToHeading={(idx) => { setDrawer(null); editorRef.current?.scrollToHeading(idx); }}
+      onRestoreRevision={(revId) => void handleRestoreRevision(revId)}
+      onSelectTag={(tag) => { setDrawer(null); void runAction(() => setTagFilter(tag)); }}
+    />
+  );
   const mac = isMac();
   const isZen =
     !settings.leftSidebarOpen && !settings.listPaneOpen && !settings.rightSidebarOpen;
@@ -439,7 +585,7 @@ export function MainWindow() {
       {/* Top Native-Integrated Title Bar */}
       <header
         data-tauri-drag-region
-        className="drag-region flex h-[44px] shrink-0 items-center justify-between border-b px-3 select-none"
+        className="workspace-header drag-region flex h-[52px] shrink-0 items-center justify-between border-b px-3 select-none"
         style={{
           background: "var(--bg-titlebar)",
           borderColor: "var(--border-subtle)",
@@ -451,11 +597,11 @@ export function MainWindow() {
           <button
             type="button"
             onClick={toggleLeftSidebar}
-            title={`${t("command.actionToggleLeft")} (${formatAccelerator("CmdOrCtrl+B")})`}
-            aria-label={t("command.actionToggleLeft")}
+            data-shortcut={formatAccelerator("CmdOrCtrl+B")}
+            aria-label={t(layout.leftWidth ? "tips.hideLeft" : "tips.showLeft")}
             className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
             style={{
-              color: settings.leftSidebarOpen ? "var(--text-primary)" : "var(--text-muted)",
+              color: layout.leftWidth || drawer === "left" ? "var(--text-primary)" : "var(--text-muted)",
             }}
           >
             <PanelLeft size={15} />
@@ -464,22 +610,23 @@ export function MainWindow() {
           <button
             type="button"
             onClick={toggleListPane}
-            title={`${t("command.actionToggleList")} (${formatAccelerator("CmdOrCtrl+Shift+L")})`}
-            aria-label={t("command.actionToggleList")}
+            data-shortcut={formatAccelerator("CmdOrCtrl+Shift+L")}
+            aria-label={t(layout.listWidth ? "tips.hideList" : "tips.showList")}
             className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
             style={{
-              color: settings.listPaneOpen ? "var(--text-primary)" : "var(--text-muted)",
+              color: layout.listWidth ? "var(--text-primary)" : "var(--text-muted)",
             }}
           >
             <Columns2 size={14} />
           </button>
 
-          <span className="ml-1 flex items-center gap-1.5 text-[13px] font-semibold tracking-tight">
+          <WorkspaceNav language={language} editorRef={editorRef} t={t} run={runAction} openNote={openNote} />
+          <span className="workspace-brand ml-1 flex items-center gap-1.5 text-[16px] font-semibold tracking-tight">
             <span
               className="flex h-5 w-5 items-center justify-center rounded-md"
               style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
             >
-              <Feather size={12} />
+              <Feather size={17} />
             </span>
             <span style={{ color: "var(--text-primary)" }}>Fleeting</span>
           </span>
@@ -489,7 +636,9 @@ export function MainWindow() {
         <button
           type="button"
           onClick={() => setPaletteOpen(true)}
-          className="no-drag flex h-7 w-[280px] max-w-[38vw] items-center justify-between rounded-lg border px-2.5 text-[12px] transition-colors hover:border-[var(--border-strong)]"
+          data-tooltip={t("command.placeholder")}
+          data-shortcut={formatAccelerator("CmdOrCtrl+K")}
+          className="no-drag flex h-8 w-[340px] min-w-0 max-w-[30vw] items-center justify-between rounded-lg border px-2.5 text-[12px] transition-colors hover:border-[var(--border-strong)]"
           style={{
             background: "var(--bg-elevated)",
             borderColor: "var(--border-subtle)",
@@ -508,30 +657,28 @@ export function MainWindow() {
           <button
             type="button"
             onClick={() => isTauriRuntime() && void api.toggleQuickCapture()}
-            title={`${t("quick.title")} (${formatAccelerator(settings.quickCaptureShortcut)})`}
+            data-shortcut={formatAccelerator(settings.quickCaptureShortcut)}
             aria-label={t("quick.title")}
-            className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--accent)" }}
+            className="flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-[13px] font-medium text-[var(--on-accent)]"
           >
-            <Zap size={14} />
+            <Zap size={16} />{t("quick.short")}
           </button>
 
           <button
             type="button"
             onClick={() => void handleCreateNote()}
-            title={`${t("sidebar.newNote")} (${formatAccelerator("CmdOrCtrl+N")})`}
-            className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium text-[var(--on-accent)] transition-opacity hover:opacity-92"
-            style={{ background: "var(--accent)" }}
+            data-shortcut={formatAccelerator("CmdOrCtrl+N")}
+            aria-label={t("sidebar.newNote")}
+            className="inline-flex size-8 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)]"
           >
-            <Plus size={14} />
-            <span className="hidden sm:inline">{t("sidebar.newNote")}</span>
+            <Plus size={18} />
           </button>
 
           <button
             type="button"
             onClick={toggleFocusMode}
-            title={`${t("command.actionFocusMode")} (${formatAccelerator("CmdOrCtrl+\\")})`}
-            aria-label={t("command.actionFocusMode")}
+            data-shortcut={formatAccelerator("CmdOrCtrl+\\")}
+            aria-label={t(isZen ? "tips.exitFocus" : "tips.focus")}
             className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: isZen ? "var(--accent)" : "var(--text-secondary)" }}
           >
@@ -541,11 +688,14 @@ export function MainWindow() {
           <button
             type="button"
             onClick={toggleRightSidebar}
-            title={`${t("command.actionToggleRight")} (${formatAccelerator("Alt+CmdOrCtrl+B")})`}
-            aria-label={t("command.actionToggleRight")}
+            data-shortcut={formatAccelerator("Alt+CmdOrCtrl+B")}
+            aria-label={t(settings.rightSidebarOpen ? "tips.hideInfo" : "tips.showInfo")}
+            aria-expanded={settings.rightSidebarOpen}
+            aria-controls={settings.rightSidebarOpen ? "note-inspector" : undefined}
             className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
             style={{
               color: settings.rightSidebarOpen ? "var(--accent)" : "var(--text-secondary)",
+              background: settings.rightSidebarOpen ? "var(--accent-soft)" : undefined,
             }}
           >
             <PanelRight size={15} />
@@ -554,7 +704,7 @@ export function MainWindow() {
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            title={`${t("sidebar.settings")} (${formatAccelerator("CmdOrCtrl+,")})`}
+            data-shortcut={formatAccelerator("CmdOrCtrl+,")}
             aria-label={t("sidebar.settings")}
             className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: "var(--text-secondary)" }}
@@ -564,32 +714,31 @@ export function MainWindow() {
         </div>
       </header>
 
+      {appInfo?.needsOnboarding && !dismissed && !onboardingOpen && (
+        <div className="flex items-center justify-center gap-3 bg-[var(--accent-soft)] px-4 py-1 text-[13px]">
+          <span>{t("onboarding.inline", { shortcut: formatAccelerator(settings.quickCaptureShortcut) })}</span>
+          <button type="button" className="underline" onClick={() => setOnboardingOpen(true)}>{t("onboarding.guide")}</button>
+          <button type="button" className="p-1" onClick={() => void runAction(completeOnboarding)}>{t("common.close")}</button>
+        </div>
+      )}
       <AppUpdateNotice update={update} t={t} />
 
       {/* Main Three-Pane + Collapsible Right Inspector Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {settings.leftSidebarOpen && (
+        {layout.leftWidth > 0 && (
           <>
-            <Sidebar
-              width={leftWidth}
-              version={appInfo?.version}
-              counts={counts}
-              tags={tags}
-              activeView={view}
-              selectedTag={selectedTag}
-              language={language}
-              onSelectView={(v) => void runAction(() => setView(v))}
-              onSelectTag={(tag) => void runAction(() => setTagFilter(tag))}
-              onRenameTag={(oldName, newName) => void runAction(() => renameTag(oldName, newName))}
-              theme={settings.theme}
-              themeMotion={settings.themeMotion}
-              onThemeChange={(theme) => patchSettings({ theme })}
-              onThemeMotionChange={(themeMotion) => patchSettings({ themeMotion })}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onOpenShortcuts={() => setShortcutsOpen(true)}
-            />
+            {sidebar}
             <div
               className="pane-resizer"
+              data-tooltip={t("tips.resize")}
+              role="separator" aria-orientation="vertical" aria-label={t("sidebar.views")}
+              tabIndex={0} aria-valuemin={176} aria-valuemax={layout.maxLeft} aria-valuenow={layout.leftWidth}
+              onDoubleClick={() => setLeftWidth(192)}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                e.preventDefault();
+                setLeftWidth(Math.max(176, Math.min(layout.maxLeft, layout.leftWidth + (e.key === "ArrowLeft" ? -8 : 8))));
+              }}
               data-dragging={draggingPane === "left"}
               onPointerDown={(e) => {
                 e.preventDefault();
@@ -599,32 +748,20 @@ export function MainWindow() {
           </>
         )}
 
-        {settings.listPaneOpen && (
+        {layout.listWidth > 0 && (
           <>
-            <NoteList
-              ref={searchInputRef}
-              width={listWidth}
-              notes={notes}
-              selectedNoteId={selectedNoteId}
-              view={view}
-              selectedTag={selectedTag}
-              sortBy={sortBy}
-              searchQuery={searchQuery}
-              language={language}
-              onSelectNote={(id) => void runAction(() => selectNote(id))}
-              onSelectTag={(tag) => void runAction(() => setTagFilter(tag))}
-              onChangeSort={(sort) => void setSortBy(sort)}
-              onChangeSearch={(query) => void setSearchQuery(query)}
-              onTogglePin={(id) => void runAction(() => togglePin(id))}
-              onPinToDesktop={(id) => isTauriRuntime() && void afterSave(() => api.openPinnedNote(id))}
-              onExportNote={(id) => void exportMarkdown(id)}
-              onSoftDelete={(id) => void runAction(() => softDelete(id))}
-              onRestore={(id) => void runAction(() => restoreNote(id))}
-              onPermanentDelete={handleRequestPermanentDelete}
-              onEmptyTrash={handleRequestEmptyTrash}
-            />
+            {noteList}
             <div
               className="pane-resizer"
+              data-tooltip={t("tips.resize")}
+              role="separator" aria-orientation="vertical" aria-label={t("list.width")}
+              tabIndex={0} aria-valuemin={228} aria-valuemax={layout.maxList} aria-valuenow={layout.listWidth}
+              onDoubleClick={() => setListWidth(280)}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                e.preventDefault();
+                setListWidth(Math.max(228, Math.min(layout.maxList, layout.listWidth + (e.key === "ArrowLeft" ? -8 : 8))));
+              }}
               data-dragging={draggingPane === "list"}
               onPointerDown={(e) => {
                 e.preventDefault();
@@ -637,10 +774,18 @@ export function MainWindow() {
         {/* Center Editor Canvas */}
         <main className="flex min-w-0 flex-1 flex-col" style={{ background: "var(--bg-canvas)" }}>
           <ThemeAtmosphere />
-          {activeNote ? (
+          {!!days && <button type="button" className="bg-[var(--accent-soft)] p-1 text-xs text-[var(--accent)]"
+            onClick={() => void runAction(() => openFilters({ days: 0, sortBy, searchQuery, selectedTag, view }))}>
+            {t("desk.days" + days)} · {t("list.clear")} ×
+          </button>}
+          {activeNote && !loadingResults && !hasMore && !notes.some((n) => n.id === activeNote.id) && (
+            <button type="button" className="bg-[var(--accent-soft)] px-3 py-2 text-xs text-[var(--accent)]"
+              onClick={() => void runAction(() => selectNoteAndReveal(activeNote.id))}>{t("list.outside")}</button>
+          )}
+          {activeNote || saveState.composingNew ? (
             <>
               {/* Trash notice banner */}
-              {activeNote.deletedAt !== null && (
+              {activeNote && activeNote.deletedAt !== null && (
                 <div
                   className="flex items-center justify-between border-b px-6 py-2 text-[12.5px]"
                   style={{
@@ -671,9 +816,8 @@ export function MainWindow() {
                 </div>
               )}
 
-              {/* Editor Meta Header — 42px aligned with Right Inspector */}
-              <div
-                className="flex h-[42px] shrink-0 items-center justify-between border-b px-6 text-[12px]"
+              {activeNote ? <div
+                className="flex h-[48px] shrink-0 items-center justify-between px-6 text-[12px]"
                 style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
               >
                 <div className="flex items-center gap-2 truncate">
@@ -698,13 +842,17 @@ export function MainWindow() {
                       title={
                         activeNote.isPinned ? t("list.unpinFromTop") : t("list.pinToTop")
                       }
+                      shortcut="CmdOrCtrl+Shift+P"
+                      hint={activeNote.isPinned ? undefined : t("tips.pinList")}
                       active={activeNote.isPinned}
                       onClick={() => void runAction(() => togglePin(activeNote.id))}
                     >
                       <Pin size={14} />
                     </HeaderBtn>
                     <HeaderBtn
-                      title={`${t("list.pinToDesktop")} (${formatAccelerator("Alt+CmdOrCtrl+P")})`}
+                      title={t("list.pinToDesktop")}
+                      shortcut="Alt+CmdOrCtrl+P"
+                      hint={t("tips.pinDesktop")}
                       onClick={() =>
                         isTauriRuntime() &&
                         void afterSave(() => api.openPinnedNote(activeNote.id))
@@ -712,22 +860,12 @@ export function MainWindow() {
                     >
                       <ExternalLink size={14} />
                     </HeaderBtn>
-                    <HeaderBtn
-                      title={`${t("list.exportMd")} (${formatAccelerator("CmdOrCtrl+Shift+E")})`}
-                      onClick={() => void exportMarkdown(activeNote.id)}
-                    >
-                      <Download size={14} />
-                    </HeaderBtn>
-                    <HeaderBtn
-                      title={t("list.moveToTrash")}
-                      danger
-                      onClick={() => void runAction(() => softDelete(activeNote.id))}
-                    >
-                      <Trash2 size={14} />
-                    </HeaderBtn>
+                    <NoteActions key={activeNote.id} t={t}
+                      onExport={() => void exportMarkdown(activeNote.id)}
+                      onTrash={() => void moveToTrash(activeNote.id)} />
                   </div>
                 )}
-              </div>
+              </div> : <div className="flex h-12 items-center px-6 text-[13px] text-[var(--text-muted)]">{t("sidebar.newNote")}</div>}
 
               {/* Editor Body */}
               <div className="min-h-0 flex-1">
@@ -735,14 +873,16 @@ export function MainWindow() {
                   <MarkdownEditor
                     key={editorVersion}
                     ref={editorRef}
-                    docKey={activeNote.id}
+                    docKey={String(editorVersion)}
+                    autoFocus={saveState.composingNew}
                     contentMd={saveState.editorContentMd}
                     placeholder={t("editor.placeholder")}
-                    editable={activeNote.deletedAt === null && saveState.operation !== "restore"}
+                    editable={activeNote?.deletedAt == null && saveState.operation !== "restore"}
                     availableTags={tags}
                     language={language}
-                    onChange={handleEditorChange}
-                    footerRight={<NoteSaveStatus editor={editor} state={saveState} t={t} />}
+                    onLink={openNote}
+                    onDraft={handleEditorChange}
+                    footerRight={(!saveState.composingNew || saveState.phase !== "saved") && <NoteSaveStatus editor={editor} state={saveState} t={t} />}
                   />
                 )}
               </div>
@@ -781,17 +921,18 @@ export function MainWindow() {
         </main>
 
         {/* Collapsible Right Inspector (Opt+Cmd+B / Ctrl+Alt+B) */}
-        {settings.rightSidebarOpen && (
-          <InspectorPanel
-            note={activeNote}
-            revisions={revisions}
-            language={language}
-            onJumpToHeading={(idx) => editorRef.current?.scrollToHeading(idx)}
-            onRestoreRevision={(revId) => void handleRestoreRevision(revId)}
-            onSelectTag={(tag) => void runAction(() => setTagFilter(tag))}
-          />
-        )}
+        {settings.rightSidebarOpen && inspector}
       </div>
+
+      {undoDelete && !toastMessage && (
+        <div role="status" className="fixed bottom-14 right-5 z-50 flex items-center gap-4 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 py-3 text-sm">
+          {t("list.moved")}
+          <button type="button" className="font-medium text-[var(--accent)] underline" onClick={() => {
+            setUndoDelete(null);
+            void runAction(() => restoreNote(undoDelete));
+          }}>{t("list.undo")}</button>
+        </div>
+      )}
 
       {/* Subtle Floating Toast */}
       {toastMessage && (
@@ -809,12 +950,18 @@ export function MainWindow() {
         </div>
       )}
 
+      {drawer && (
+        <PaneDrawer title={t(drawer === "left" ? "sidebar.views" : "list.title")}
+          closeLabel={t("common.close")} onClose={() => setDrawer(null)}>
+          {drawer === "left" ? sidebar : noteList}
+        </PaneDrawer>
+      )}
       {/* Native <dialog> Modals */}
       <CommandPalette
         open={paletteOpen}
         language={language}
         onClose={() => setPaletteOpen(false)}
-        onSelectNote={(id) => void runAction(() => selectNoteAndReveal(id))}
+        onSelectNote={openNote}
         actions={commandActions}
       />
 
@@ -868,30 +1015,29 @@ export function MainWindow() {
 
 function HeaderBtn({
   title,
+  shortcut,
+  hint,
   active,
-  danger,
   onClick,
   children,
 }: {
   title: string;
+  shortcut?: string;
+  hint?: string;
   active?: boolean;
-  danger?: boolean;
   onClick: () => void;
   children: React.ReactNode;
 }) {
   return (
     <button
       type="button"
-      title={title}
       aria-label={title}
+      data-shortcut={shortcut && formatAccelerator(shortcut)}
+      data-hint={hint}
       onClick={onClick}
       className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
       style={{
-        color: danger
-          ? "var(--danger)"
-          : active
-            ? "var(--accent)"
-            : "var(--text-secondary)",
+        color: active ? "var(--accent)" : "var(--text-secondary)",
       }}
     >
       {children}

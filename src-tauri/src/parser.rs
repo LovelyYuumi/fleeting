@@ -3,10 +3,89 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-static IMAGE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)").unwrap());
-static LINK_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap());
+// Tiptap historically emitted unescaped brackets in image names. Stop at
+// the first destination on this line, including for existing photo[1].png.
+pub(crate) static IMAGE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!\[[^\r\n]*?\]\(([^)\s]+)(?:[ \t]+[^)\n]*)?\)").unwrap());
+
+#[derive(Default)]
+struct MarkdownLines {
+    fence: Option<(u8, usize, usize)>,
+}
+
+enum Line<'a> {
+    Delimiter,
+    Code,
+    Text(&'a str),
+}
+
+impl MarkdownLines {
+    fn next<'a>(&mut self, line: &'a str) -> Line<'a> {
+        let mut text = line.trim_start();
+        let mut depth = 0;
+        while let Some(rest) = text.strip_prefix('>') {
+            depth += 1;
+            text = rest.trim_start();
+        }
+        // A fenced example nested in a quote cannot extend past that quote.
+        if self.fence.is_some_and(|(_, _, level)| depth < level) {
+            self.fence = None;
+        }
+        if let Some(&marker @ (b'`' | b'~')) = text.as_bytes().first() {
+            let len = text.bytes().take_while(|&b| b == marker).count();
+            match self.fence {
+                None if len >= 3 && (marker != b'`' || !text[len..].contains('`')) => {
+                    self.fence = Some((marker, len, depth));
+                    return Line::Delimiter;
+                }
+                Some((ch, size, level))
+                    if marker == ch
+                        && len >= size
+                        && depth == level
+                        && text[len..].trim().is_empty() =>
+                {
+                    self.fence = None;
+                    return Line::Delimiter;
+                }
+                _ => {}
+            }
+        }
+        if self.fence.is_some() {
+            Line::Code
+        } else {
+            Line::Text(text)
+        }
+    }
+}
+
+static LINK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap());
+static NOTE_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\]\(\./note-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.md\)")
+        .unwrap()
+});
+
+/// Byte ranges refer to the original Markdown so remapping never reflows a document.
+pub fn note_links(md: &str) -> Vec<std::ops::Range<usize>> {
+    let mut links = Vec::new();
+    let mut lines = MarkdownLines::default();
+    let mut offset = 0;
+    for line in md.split_inclusive('\n') {
+        if matches!(lines.next(line), Line::Text(_)) && line.contains("](./note-") {
+            for caps in NOTE_LINK.captures_iter(line) {
+                let range = caps.get(1).unwrap().range();
+                if !INLINE_CODE_RE
+                    .find_iter(line)
+                    .any(|span| span.range().contains(&range.start))
+                {
+                    links.push(offset + range.start..offset + range.end);
+                }
+            }
+        }
+        offset += line.len();
+    }
+    links
+}
+
 static INLINE_CODE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`]+`").unwrap());
 static HEX_COLOR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9a-fA-F]{3}([0-9a-fA-F]{3})?([0-9a-fA-F]{2})?$").unwrap());
@@ -59,7 +138,13 @@ fn is_valid_tag_char(c: char) -> bool {
 fn is_tag_boundary(prev: Option<char>) -> bool {
     match prev {
         None => true,
-        Some(c) => c.is_whitespace() || matches!(c, '(' | '[' | '{' | '（' | '【' | ',' | '，' | '、' | ';' | '；'),
+        Some(c) => {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | '[' | '{' | '（' | '【' | ',' | '，' | '、' | ';' | '；'
+                )
+        }
     }
 }
 
@@ -128,6 +213,17 @@ fn strip_markdown_line(line: &str) -> String {
     if s.is_empty() {
         return s;
     }
+    if s.starts_with('|') && s.ends_with('|') && s.matches('|').count() >= 2 {
+        if s.chars().all(|c| matches!(c, '|' | ' ' | ':' | '-')) {
+            return String::new();
+        }
+        s = s
+            .split('|')
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+    }
     s = HEADING_PREFIX_RE.replace(&s, "").to_string();
     s = TODO_UNCHECKED_RE.replace(&s, "").to_string();
     s = TODO_CHECKED_RE.replace(&s, "").to_string();
@@ -172,8 +268,17 @@ pub fn count_words(text: &str) -> i64 {
 }
 
 pub fn parse_markdown(md: &str) -> ParsedMarkdown {
-    let mut in_fence = false;
-    let mut fence_marker = "";
+    parse_with_tasks(md, |_| {})
+}
+
+pub fn open_tasks(md: &str) -> Vec<String> {
+    let mut tasks = Vec::new();
+    parse_with_tasks(md, |line| tasks.push(strip_markdown_line(line)));
+    tasks
+}
+
+fn parse_with_tasks(md: &str, mut on_task: impl FnMut(&str)) -> ParsedMarkdown {
+    let mut lines = MarkdownLines::default();
     let mut tags = Vec::new();
     let mut seen_tags = HashSet::new();
     let mut todo_total: i64 = 0;
@@ -188,7 +293,9 @@ pub fn parse_markdown(md: &str) -> ParsedMarkdown {
         if let Some(m) = caps.get(1) {
             let url = m.as_str();
             if let Some(filename) = url.strip_prefix("fleeting-asset://") {
-                let clean = filename.trim_start_matches("localhost/").trim_start_matches('/');
+                let clean = filename
+                    .trim_start_matches("localhost/")
+                    .trim_start_matches('/');
                 if !clean.is_empty()
                     && !clean.contains('/')
                     && !clean.contains("..")
@@ -201,30 +308,20 @@ pub fn parse_markdown(md: &str) -> ParsedMarkdown {
     }
 
     for line in md.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            let marker = if trimmed.starts_with("```") { "```" } else { "~~~" };
-            if !in_fence {
-                in_fence = true;
-                fence_marker = marker;
-            } else if marker == fence_marker {
-                in_fence = false;
-                fence_marker = "";
+        let trimmed = match lines.next(line) {
+            Line::Delimiter => continue,
+            Line::Code => {
+                if !line.trim().is_empty() {
+                    plain_lines.push(line.trim().to_string());
+                }
+                continue;
             }
-            continue;
-        }
-
-        if in_fence {
-            let t = line.trim();
-            if !t.is_empty() {
-                plain_lines.push(t.to_string());
-            }
-            continue;
-        }
-
-        if TODO_UNCHECKED_RE.is_match(line) {
+            Line::Text(text) => text,
+        };
+        if TODO_UNCHECKED_RE.is_match(trimmed) {
+            on_task(trimmed);
             todo_total += 1;
-        } else if TODO_CHECKED_RE.is_match(line) {
+        } else if TODO_CHECKED_RE.is_match(trimmed) {
             todo_total += 1;
             todo_done += 1;
         }
@@ -236,7 +333,7 @@ pub fn parse_markdown(md: &str) -> ParsedMarkdown {
             continue;
         }
 
-        let stripped = strip_markdown_line(line);
+        let stripped = strip_markdown_line(trimmed);
         if !stripped.is_empty() {
             plain_lines.push(stripped);
         }
@@ -345,24 +442,10 @@ pub fn rename_tag_in_markdown(md: &str, old_tag: &str, new_tag: &str) -> String 
     }
 
     let mut result_lines = Vec::new();
-    let mut in_fence = false;
-    let mut fence_marker = "";
+    let mut lines = MarkdownLines::default();
 
-    for line in md.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            let marker = if trimmed.starts_with("```") { "```" } else { "~~~" };
-            if !in_fence {
-                in_fence = true;
-                fence_marker = marker;
-            } else if marker == fence_marker {
-                in_fence = false;
-                fence_marker = "";
-            }
-            result_lines.push(line.to_string());
-            continue;
-        }
-        if in_fence {
+    for line in md.split('\n') {
+        if !matches!(lines.next(line), Line::Text(_)) {
             result_lines.push(line.to_string());
             continue;
         }
@@ -396,7 +479,8 @@ pub fn rename_tag_in_markdown(md: &str, old_tag: &str, new_tag: &str) -> String 
                         out.push_str(new_clean);
                         i = end;
                         continue;
-                    } else if let Some(rest) = trimmed_raw.strip_prefix(&format!("{}/", old_clean)) {
+                    } else if let Some(rest) = trimmed_raw.strip_prefix(&format!("{}/", old_clean))
+                    {
                         out.push('#');
                         out.push_str(new_clean);
                         out.push('/');
@@ -412,16 +496,31 @@ pub fn rename_tag_in_markdown(md: &str, old_tag: &str, new_tag: &str) -> String 
         result_lines.push(out);
     }
 
-    let mut joined = result_lines.join("\n");
-    if md.ends_with('\n') {
-        joined.push('\n');
-    }
-    joined
+    result_lines.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_tasks_and_long_fences_have_consistent_metadata() {
+        let md = "> **决定**\n>\n> - [ ] first\n> - [x] done\n>\n> ~~~~md\n> ~~~\n> - [ ] fake #work\n> [link](./note-00000000-1111-2222-3333-444444444444.md)\n> ~~~~\n\n- [ ] second";
+        let parsed = parse_markdown(md);
+        assert_eq!((parsed.todo_total, parsed.todo_done), (3, 1));
+        assert_eq!(open_tasks(md), ["first", "second"]);
+        assert!(parsed.tags.is_empty());
+        assert_eq!(rename_tag_in_markdown(md, "work", "wrong"), md);
+        assert!(note_links(md).is_empty());
+    }
+
+    #[test]
+    fn markdown_table_headers_and_rows_have_readable_excerpts() {
+        let parsed = parse_markdown("| 名称 | 数量 |\n| :--- | ---: |\n| 牛奶 | 3 |");
+        assert_eq!(parsed.title, "名称 · 数量");
+        assert!(parsed.excerpt.contains("牛奶 · 3"));
+        assert!(!parsed.excerpt.contains("---"));
+    }
 
     #[test]
     fn parses_title_tags_todos_and_ignores_code_blocks() {
@@ -464,6 +563,10 @@ let x = 1;
 
     #[test]
     fn renames_nested_tags_safely() {
+        assert_eq!(
+            rename_tag_in_markdown("#work\r\n\r\n#work/a\n", "work", "team"),
+            "#team\r\n\r\n#team/a\n"
+        );
         let md = "想法 #工作 和 #工作/架构 还有 `#工作`。\n```\n#工作\n```\n";
         let renamed = rename_tag_in_markdown(md, "工作", "事业");
         assert!(renamed.contains("#事业 和 #事业/架构"));
