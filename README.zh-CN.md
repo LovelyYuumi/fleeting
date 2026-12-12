@@ -1,6 +1,6 @@
 # Fleeting（闪念）
 
-![Version](https://img.shields.io/badge/version-v0.3.0-c85a32?style=flat-square)
+![Version](https://img.shields.io/badge/version-v0.3.1-c85a32?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-6b645b?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-23201c?style=flat-square)
 
@@ -99,7 +99,7 @@ irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.
 
 ### 应用内更新
 
-启用更新的正式版会在启动和运行期间检查 GitHub Releases，有新版时在主窗口提示。也可从「设置 → 软件更新」手动检查。只有点击「下载、安装并重启」才会安装；如果有窗口没能保存，Fleeting 会中止更新并保留编辑。
+正式版启动约 3 秒后检查更新，主窗口在前台时约每 3 分钟检查一次，在后台时约每小时一次。回到主窗口时，如果距上次检查已过 1 分钟，会安排补查。离线时暂停，连续失败后降低检查频率。发现新版时会在主窗口提示。也可从「设置 → 软件更新」手动检查。只有点击「下载、安装并重启」才会安装；如果有窗口没能保存，Fleeting 会中止更新并保留编辑。
 
 不含更新功能的旧版本需要先手动安装一次支持应用内更新的正式版。本地未配置签名的开发构建不检查更新。维护者请见[签名与发布说明](docs/UPDATES.md)。
 

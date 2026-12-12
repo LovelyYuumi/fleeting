@@ -1,6 +1,6 @@
 # Fleeting (闪念)
 
-![Version](https://img.shields.io/badge/version-v0.3.0-c85a32?style=flat-square)
+![Version](https://img.shields.io/badge/version-v0.3.1-c85a32?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-6b645b?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-23201c?style=flat-square)
 
@@ -100,7 +100,7 @@ Open the theme icon at the bottom left, or go to **Settings → Appearance & Typ
 
 ### In-app updates
 
-Official builds with updates enabled check GitHub Releases on startup and periodically while running. The main window shows a notice when a new version is available. To check manually, open **Settings → Software updates**. Nothing is installed until you choose **Download, install and restart**. If a window cannot save its edits, Fleeting stops the update and keeps your work.
+Official builds check GitHub Releases about three seconds after launch, then about every three minutes while the main window has focus and hourly in the background. Returning after a minute or more can trigger a catch-up check. Checks pause offline and slow down after failures. The main window shows a notice when a new version is available. To check manually, open **Settings → Software updates**. Nothing is installed until you choose **Download, install and restart**. If a window cannot save its edits, Fleeting stops the update and keeps your work.
 
 Older builds without the updater need one manual upgrade to an updater-enabled release. Local builds without signing configuration do not check for updates. Maintainers: see [update signing and release setup](docs/UPDATES.md).
 

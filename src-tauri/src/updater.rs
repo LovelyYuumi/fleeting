@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ const UPDATE_CHANGED: &str = "UPDATE_CHANGED";
 pub(crate) const UPDATE_PENDING_EDITS: &str = "UPDATE_PENDING_EDITS";
 const PREPARE_EVENT: &str = "fleeting://prepare-update";
 const CANCEL_EVENT: &str = "fleeting://cancel-update";
+const RELEASE_ENDPOINT: &str =
+    "https://github.com/LovelyYuumi/fleeting/releases/latest/download/latest.json";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 const SAVE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -26,7 +28,11 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 type UpdateResult<T> = Result<T, &'static str>;
 
 pub(crate) fn init(app: &AppHandle) -> tauri::Result<()> {
-    let enabled = configured(app.config().plugins.0.get("updater"));
+    let raw = app.config().plugins.0.get("updater");
+    let enabled = configured(raw);
+    let use_probe = enabled
+        && raw.and_then(|value| value.get("endpoints"))
+            == Some(&serde_json::json!([RELEASE_ENDPOINT]));
     if enabled {
         app.plugin(
             tauri_plugin_updater::Builder::new()
@@ -38,6 +44,7 @@ pub(crate) fn init(app: &AppHandle) -> tauri::Result<()> {
     }
     app.manage(UpdateState {
         enabled,
+        use_probe,
         ..Default::default()
     });
     Ok(())
@@ -68,8 +75,28 @@ fn main_only(window: &WebviewWindow) -> UpdateResult<()> {
         .ok_or(UPDATE_FAILED)
 }
 
+// GitHub's unversioned redirect may still point to the previous release after publication.
+// All clients share a cache key per three-minute window, without a device identifier.
+fn release_url() -> reqwest::Url {
+    let window = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        / 180;
+    let mut url = reqwest::Url::parse(RELEASE_ENDPOINT).expect("valid built-in release URL");
+    url.query_pairs_mut()
+        .append_pair("window", &window.to_string());
+    url
+}
+
 fn checker(app: &AppHandle) -> UpdateResult<Updater> {
-    app.updater_builder()
+    let mut builder = app.updater_builder();
+    if app.state::<UpdateState>().use_probe {
+        builder = builder
+            .endpoints(vec![release_url()])
+            .map_err(|_| UPDATE_FAILED)?;
+    }
+    builder
         .timeout(CHECK_TIMEOUT)
         .configure_client(|client| client.https_only(true))
         // Windows calls this before ShellExecuteW, which can fail (e.g. UAC cancellation).
@@ -99,17 +126,84 @@ pub(crate) struct UpdateCheck {
     version: Option<String>,
 }
 
-#[tauri::command]
-pub(crate) async fn check_app_update(window: WebviewWindow) -> UpdateResult<UpdateCheck> {
-    main_only(&window)?;
-    let enabled = window.state::<UpdateState>().enabled;
-    let version = if enabled {
-        fetch_update(&checker(window.app_handle())?)
-            .await?
-            .map(|update| update.version)
-    } else {
-        None
+// A redirect can reuse a known result, but can never announce or install a new version.
+fn matches_release(location: &str, version: &str) -> bool {
+    location
+        == format!(
+            "https://github.com/LovelyYuumi/fleeting/releases/download/v{version}/latest.json"
+        )
+}
+
+fn probe_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            // The updater normally sets this provider on its first full check.
+            if rustls::crypto::CryptoProvider::get_default().is_none() {
+                let _ = rustls::crypto::ring::default_provider().install_default();
+            }
+            reqwest::Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(CHECK_TIMEOUT)
+                .user_agent("Fleeting-Update")
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+async fn release_unchanged(known: &str) -> UpdateResult<bool> {
+    let Some(client) = probe_client() else {
+        return Ok(false);
     };
+    let response = client
+        .head(release_url())
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .send()
+        .await
+        .map_err(|_| UPDATE_FAILED)?;
+    if response.status().is_server_error()
+        || response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+    {
+        return Err(UPDATE_FAILED);
+    }
+    Ok(response.status() == reqwest::StatusCode::FOUND
+        && response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|location| matches_release(location, known)))
+}
+
+#[tauri::command]
+pub(crate) async fn check_app_update(
+    window: WebviewWindow,
+    background: bool,
+) -> UpdateResult<UpdateCheck> {
+    main_only(&window)?;
+    let state = window.state::<UpdateState>();
+    let enabled = state.enabled;
+    if !enabled {
+        return Ok(UpdateCheck {
+            enabled,
+            version: None,
+        });
+    }
+    if background && state.use_probe {
+        let cached = state.last_available.lock().unwrap().clone();
+        let installed = window.app_handle().package_info().version.to_string();
+        if release_unchanged(cached.as_deref().unwrap_or(&installed)).await? {
+            return Ok(UpdateCheck {
+                enabled,
+                version: cached,
+            });
+        }
+    }
+    let version = fetch_update(&checker(window.app_handle())?)
+        .await?
+        .map(|update| update.version);
+    *state.last_available.lock().unwrap() = version.clone();
     Ok(UpdateCheck { enabled, version })
 }
 
@@ -207,6 +301,8 @@ async fn download_verified(
 #[derive(Default)]
 pub(crate) struct UpdateState {
     enabled: bool,
+    use_probe: bool,
+    last_available: Mutex<Option<String>>,
     installing: AtomicBool,
     exit_ready: AtomicBool,
     windows: Mutex<WindowState>,
@@ -542,6 +638,38 @@ mod tests {
             serde_json::to_value(UpdateProgress::Installing).unwrap(),
             json!({ "phase": "installing" })
         );
+    }
+
+    #[test]
+    fn probe_only_reuses_the_exact_known_release() {
+        let expected =
+            "https://github.com/LovelyYuumi/fleeting/releases/download/v0.3.1/latest.json";
+        assert!(matches_release(expected, "0.3.1"));
+        assert!(!matches_release(expected, "0.3.0"));
+        assert!(!matches_release(
+            &expected.replace("github.com", "example.com"),
+            "0.3.1"
+        ));
+        assert!(!matches_release(
+            &expected.replace("https:", "http:"),
+            "0.3.1"
+        ));
+        assert!(!matches_release(
+            &expected.replace("0.3.1", "0.3.1-rc"),
+            "0.3.1"
+        ));
+        assert!(!matches_release(RELEASE_ENDPOINT, "0.3.1"));
+        assert!(probe_client().is_some());
+    }
+
+    #[test]
+    #[ignore = "contacts the public GitHub release endpoint"]
+    fn probe_live_release() {
+        let expected = std::env::var("FLEETING_EXPECT_RELEASE").unwrap();
+        tauri::async_runtime::block_on(async {
+            assert!(release_unchanged(&expected).await.unwrap());
+            assert!(!release_unchanged("0.0.0").await.unwrap());
+        });
     }
 
     #[test]

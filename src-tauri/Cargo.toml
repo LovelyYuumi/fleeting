@@ -1,6 +1,6 @@
 [package]
 name = "fleeting"
-version = "0.3.0"
+version = "0.3.1"
 description = "Fleeting — Fast, warm, open-source cross-platform quick-capture & lightweight Markdown notes app"
 authors = ["Fleeting Contributors"]
 license = "MIT"
@@ -31,6 +31,8 @@ tempfile = "3"
 yaml_serde = "0.10"
 semver = "1"
 tokio = { version = "1", features = ["sync", "time"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls", "system-proxy", "zip"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

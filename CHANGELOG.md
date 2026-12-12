@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-12
+
+主窗口在前台时约每 3 分钟检查一次更新，后台约每小时一次。回到应用会按需补查。版本未变时只读取响应头，离线时暂停。仍由你决定何时下载、安装和重启。
+
+### Changed
+- Check for releases about every three minutes while the main window has focus and hourly in the background. Catch up on return, pause offline and slow down after failures.
+- Reuse known release information when GitHub points to the same version. Updates still require your approval and a verified package.
+
 ## [0.3.0] - 2026-12-12
 
 闪念 0.3.0 支持把速记追加到今天或已有笔记。写作时可用 `/` 插入标注和表格，在正文旁查看大纲、历史和笔记信息。代码语言和速记保存位置菜单跟随主题，按 Esc 可单独收起菜单。
@@ -90,7 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bilingual UI (i18n)** in Simplified Chinese (`zh-CN`) and English (`en-US`).
 - **Open-source engineering**: MIT License, bilingual READMEs, `CONTRIBUTING.md`, `AGENTS.md`, `docs/BLUEPRINT.md`, and GitHub Actions CI & cross-platform release workflows.
 
-[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/LovelyYuumi/fleeting/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/LovelyYuumi/fleeting/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.2...v0.2.2
 [0.1.2]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.1...v0.1.2

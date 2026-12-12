@@ -5,8 +5,8 @@ import { isTauriRuntime } from "@/lib/tauri";
 
 export function useAppUpdate() {
   const [update] = useState(() => createAppUpdate({
-    check: () => isTauriRuntime()
-      ? invoke<AppUpdateCheck>("check_app_update")
+    check: (background) => isTauriRuntime()
+      ? invoke<AppUpdateCheck>("check_app_update", { background })
       : Promise.resolve({ enabled: false, version: null }),
     install: (version, onProgress) => invoke<void>("install_app_update", {
       version, onProgress: new Channel<AppUpdateProgress>(onProgress),
