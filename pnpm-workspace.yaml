@@ -1,5 +1,7 @@
 allowBuilds:
   esbuild: true
+  # The published OCR worker is prebuilt. Its postinstall only prints a funding notice.
+  tesseract.js: false
 minimumReleaseAgeExclude:
   - '@tiptap/core@3.35.2'
   - '@tiptap/extension-blockquote@3.35.2'
