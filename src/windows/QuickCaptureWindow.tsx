@@ -4,6 +4,7 @@ import { CornerDownLeft, ExternalLink, Eraser, Feather, X } from "lucide-react";
 import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/editor/MarkdownEditor";
 import { useUpdateParticipation } from "@/components/update/useUpdateParticipation";
 import { ThemeAtmosphere } from "@/components/appearance/ThemeAtmosphere";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { api, disposeTauriListeners, isTauriRuntime } from "@/lib/tauri";
 import { createDraftWriter, type DraftStatus } from "@/lib/quickDraft";
 import { isDismissKey } from "@/lib/dismissShortcut";
@@ -17,6 +18,11 @@ export function QuickCaptureWindow() {
   const language = settings.language;
   const t = useCallback((k: string, vars?: Record<string, string>) => translate(language, k, vars), [language]);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const editorWrapRef = useRef<HTMLDivElement | null>(null);
+  const autoHeightEnabled = useRef(true);
+  const lastProgrammaticHeight = useRef(300);
+  const lastProgrammaticResizeAt = useRef(0);
   const editorRef = useRef<MarkdownEditorHandle | null>(null);
   const [destination, setDestination] = useState("new");
   const [recent, setRecent] = useState<NoteSummary[]>([]);
@@ -68,6 +74,7 @@ export function QuickCaptureWindow() {
     loadTags();
     const dispose = disposeTauriListeners(
       api.onQuickCaptureOpened(() => {
+        autoHeightEnabled.current = true;
         if (!isUpdateFrozen()) editorRef.current?.focus();
         loadTags();
       }),
@@ -75,6 +82,89 @@ export function QuickCaptureWindow() {
     );
     return () => { current = false; dispose(); };
   }, [applyExternalSettings, isUpdateFrozen]);
+
+  // Gently auto-grow the quick capture window between 280px and 480px until the user manually resizes it.
+  useEffect(() => {
+    if (!isTauriRuntime() || !ready) return;
+    const win = getCurrentWindow();
+    const wrap = editorWrapRef.current;
+    if (!wrap) return;
+    let frame = 0;
+    let observedPm: HTMLElement | null = null;
+    const measure = () => {
+      if (!autoHeightEnabled.current) return;
+      const root = rootRef.current;
+      const scrollEl = wrap.querySelector<HTMLElement>(".fleeting-editor");
+      const pm = wrap.querySelector<HTMLElement>(".ProseMirror");
+      if (!root || !scrollEl || !pm) return;
+      const chromeHeight =
+        root.offsetHeight > 0 && scrollEl.clientHeight > 0
+          ? Math.max(84, root.offsetHeight - scrollEl.clientHeight)
+          : 112;
+      const scrollStyle = getComputedStyle(scrollEl);
+      const scrollPadY =
+        (parseFloat(scrollStyle.paddingTop) || 0) +
+        (parseFloat(scrollStyle.paddingBottom) || 0);
+      const pmStyle = getComputedStyle(pm);
+      const pmPadY =
+        (parseFloat(pmStyle.paddingTop) || 0) +
+        (parseFloat(pmStyle.paddingBottom) || 0);
+      let contentHeight = pmPadY;
+      const first = pm.firstElementChild;
+      const last = pm.lastElementChild;
+      if (first && last) {
+        const firstMarginTop = parseFloat(getComputedStyle(first).marginTop) || 0;
+        const lastMarginBottom = parseFloat(getComputedStyle(last).marginBottom) || 0;
+        contentHeight +=
+          (last.getBoundingClientRect().bottom - first.getBoundingClientRect().top) +
+          firstMarginTop +
+          lastMarginBottom;
+      }
+      const target = Math.max(280, Math.min(480, Math.ceil(chromeHeight + scrollPadY + contentHeight + 8)));
+      if (Math.abs(target - lastProgrammaticHeight.current) < 6) return;
+      lastProgrammaticHeight.current = target;
+      lastProgrammaticResizeAt.current = Date.now();
+      void win.innerSize().then(async (cur) => {
+        const scale = await win.scaleFactor();
+        const width = Math.max(460, Math.round(cur.width / scale));
+        await win.setSize(new LogicalSize(width, target));
+      }).catch(() => {});
+    };
+    const scheduleMeasure = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    };
+    const ro = new ResizeObserver(scheduleMeasure);
+    const observePmIfReady = () => {
+      const pm = wrap.querySelector<HTMLElement>(".ProseMirror");
+      if (pm && pm !== observedPm) {
+        if (observedPm) ro.unobserve(observedPm);
+        observedPm = pm;
+        ro.observe(pm);
+      }
+    };
+    const mo = new MutationObserver(() => {
+      observePmIfReady();
+      scheduleMeasure();
+    });
+    observePmIfReady();
+    mo.observe(wrap, { childList: true, subtree: true, characterData: true });
+    scheduleMeasure();
+    const unlistenResize = win.onResized(async ({ payload }) => {
+      if (Date.now() - lastProgrammaticResizeAt.current < 250) return;
+      const scale = await win.scaleFactor();
+      const h = Math.round(payload.height / scale);
+      if (Math.abs(h - lastProgrammaticHeight.current) > 16) {
+        autoHeightEnabled.current = false;
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      ro.disconnect();
+      mo.disconnect();
+      void unlistenResize.then((fn) => fn(), () => {});
+    };
+  }, [ready, docNumber]);
 
   const handleChange = useCallback((md: string) => {
     if (!ready || busyRef.current) return;
@@ -129,7 +219,7 @@ export function QuickCaptureWindow() {
       await api.openMainWindow(id);
       setPendingOpen(null);
     }
-    if (isTauriRuntime()) await api.hideQuickCapture();
+    if (isTauriRuntime()) await api.hideQuickCapture(!continueWriting);
   }), [ready, resetDraft, runDraftAction, writer]);
 
   const handleClearDraft = () => runDraftAction(async () => {
@@ -148,7 +238,7 @@ export function QuickCaptureWindow() {
       await api.openMainWindow(pendingOpen ?? undefined);
       setPendingOpen(null);
     }
-    await api.hideQuickCapture();
+    await api.hideQuickCapture(!openMain);
   }), [pendingOpen, runDraftAction, writer]);
 
   useEffect(() => {
@@ -178,6 +268,7 @@ export function QuickCaptureWindow() {
 
   return (
     <div
+      ref={rootRef}
       className="flex h-full w-full flex-col overflow-hidden border"
       style={{
         background: "var(--bg-elevated)",
@@ -290,7 +381,7 @@ export function QuickCaptureWindow() {
         </div>
       )}
       {/* Compact Real-Time Markdown Editor */}
-      <div className="min-h-0 flex-1">
+      <div ref={editorWrapRef} className="min-h-0 flex-1">
         <ThemeAtmosphere />
         {ready && <MarkdownEditor
           key={docNumber}

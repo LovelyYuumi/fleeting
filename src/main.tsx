@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import { QuickCaptureWindow } from "./windows/QuickCaptureWindow";
 import { installTooltips } from "./lib/tooltip";
-import { restoreCachedAppearance } from "./lib/appearance";
+import { installWindowVisibilityPause, restoreCachedAppearance } from "./lib/appearance";
+import { api, isTauriRuntime } from "./lib/tauri";
 
 restoreCachedAppearance();
 
@@ -12,10 +13,22 @@ const MainWindow = lazy(() => import("./windows/MainWindow").then(m => ({ defaul
 const PinnedNoteWindow = lazy(() => import("./windows/PinnedNoteWindow").then(m => ({ default: m.PinnedNoteWindow })));
 
 function RootRouter() {
-  useEffect(installTooltips, []);
   const params = new URLSearchParams(window.location.search);
   const windowType = params.get("window") || "main";
   const noteId = params.get("noteId") || "";
+
+  useEffect(installTooltips, []);
+  useEffect(() => installWindowVisibilityPause((cb) => {
+    if (!isTauriRuntime()) return () => {};
+    let active = true;
+    const unlistenPromise = api.onWindowVisibility((visible) => {
+      if (active) cb(visible);
+    });
+    return () => {
+      active = false;
+      void unlistenPromise.then((unlisten) => unlisten(), () => {});
+    };
+  }, windowType !== "quick"), [windowType]);
 
   if (windowType === "quick") {
     return <QuickCaptureWindow />;

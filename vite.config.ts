@@ -32,11 +32,29 @@ export default defineConfig({
     target: "es2022",
     rollupOptions: {
       output: {
-        manualChunks: {
-          syntax: ["lowlight", "highlight.js/lib/core", ...["javascript", "typescript", "rust", "python",
-            "css", "xml", "sql", "bash", "json"].map(name => "highlight.js/lib/languages/" + name)],
-          react: ["react", "react-dom/client"],
-          prosemirror: ["@tiptap/pm/state", "@tiptap/pm/view", "@tiptap/pm/model", "@tiptap/pm/transform"],
+        manualChunks(id) {
+          if (id.includes("commonjsHelpers")) {
+            return "react";
+          }
+          if (
+            id.includes("node_modules/react/") ||
+            id.includes("node_modules/react-dom/") ||
+            id.includes("node_modules/.pnpm/react@") ||
+            id.includes("node_modules/.pnpm/react-dom@")
+          ) {
+            return "react";
+          }
+          if (
+            id.includes("@tiptap/pm/") ||
+            id.includes("@tiptap/core/") ||
+            id.includes("@tiptap/extension-code-block/") ||
+            id.includes("prosemirror-")
+          ) {
+            return "prosemirror";
+          }
+          if (id.includes("highlight.js/") || id.includes("lowlight/")) {
+            return "syntax";
+          }
         },
       },
     },

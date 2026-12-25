@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   Columns2,
   ExternalLink,
   Feather,
@@ -10,17 +12,18 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Settings,
   Zap,
 } from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { NoteActions } from "@/components/note-list/NoteActions";
 import { PaneDrawer } from "@/components/common/PaneDrawer";
+import { WindowControls } from "@/components/common/WindowControls";
 import { workspaceLayout } from "@/lib/workspaceLayout";
-import { WorkspaceNav } from "@/components/WorkspaceNav";
 import { Sidebar } from "@/components/sidebar/Sidebar";
 import { NoteList } from "@/components/note-list/NoteList";
-import { InspectorPanel } from "@/components/inspector/InspectorPanel";
-import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/editor/MarkdownEditor";
+import { InspectorPanel, type CalloutItem } from "@/components/inspector/InspectorPanel";
+import { MarkdownEditor, type MarkdownEditorHandle, type ReadingPosition } from "@/components/editor/MarkdownEditor";
+import { richFormats } from "@/components/editor/richExtensions";
 import { CommandPalette, type CommandActions } from "@/components/command-palette/CommandPalette";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { SettingsModal } from "@/components/settings/SettingsModal";
@@ -33,12 +36,26 @@ import { oppositeColorScheme } from "@/lib/appearance";
 import { useAppUpdate } from "@/components/update/useAppUpdate";
 import { useUpdateParticipation } from "@/components/update/useUpdateParticipation";
 import { isDismissKey } from "@/lib/dismissShortcut";
-import { errorReason } from "@/lib/noteSave";
+import { errorReason, NOTE_EDIT_CONFLICT } from "@/lib/noteSave";
 import { api, currentWindowLabel, disposeTauriListeners, isTauriRuntime } from "@/lib/tauri";
 import { formatAccelerator, formatDateTime, isMac } from "@/lib/platform";
-import { useNotesStore } from "@/stores/useNotesStore";
+import { useNotesStore, type Filters } from "@/stores/useNotesStore";
 import { useSettingsStore } from "@/stores/useSettingsStore";
+import { useWorkspacePrefsStore } from "@/stores/useWorkspacePrefsStore";
 import { translate } from "@/i18n";
+import type { SavedFilter } from "@/types";
+
+interface HistoryEntry {
+  id: string;
+  title: string;
+  updatedAt?: number;
+  filters: Filters;
+  position?: ReadingPosition;
+  top: number;
+  anchor?: string;
+  offset?: number;
+  loaded?: number;
+}
 
 export function MainWindow() {
   const {
@@ -83,8 +100,13 @@ export function MainWindow() {
     renameTag,
     restoreRevision,
     selectAdjacentNote,
+    revisit,
     showToast,
   } = useNotesStore();
+
+  const loadWorkspacePrefs = useWorkspacePrefsStore((s) => s.loadPrefs);
+  const foldedHeadings = useWorkspacePrefsStore((s) => s.foldedHeadings);
+  const setFoldedHeadings = useWorkspacePrefsStore((s) => s.setFoldedHeadings);
 
   const language = settings.language;
   const t = useCallback(
@@ -111,6 +133,26 @@ export function MainWindow() {
   const [leftWidth, setLeftWidth] = useState(192);
   const [listWidth, setListWidth] = useState(280);
   const [draggingPane, setDraggingPane] = useState<"left" | "list" | null>(null);
+  const [callouts, setCallouts] = useState<CalloutItem[]>([]);
+  const [backlinksNonce, setBacklinksNonce] = useState(0);
+  const historyRef = useRef({ before: [] as HistoryEntry[], after: [] as HistoryEntry[], traveling: false });
+  const [historyAvail, setHistoryAvail] = useState({ back: false, forward: false });
+  const [recentNotes, setRecentNotes] = useState<HistoryEntry[]>([]);
+  const currentEntryRef = useRef<HistoryEntry | null>(null);
+  const leftWidthRef = useRef(leftWidth);
+  const listWidthRef = useRef(listWidth);
+  leftWidthRef.current = leftWidth;
+  listWidthRef.current = listWidth;
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    if (settings.leftSidebarWidth >= 176 && settings.leftSidebarWidth <= 290) {
+      setLeftWidth(settings.leftSidebarWidth);
+    }
+    if (settings.listPaneWidth >= 228 && settings.listPaneWidth <= 390) {
+      setListWidth(settings.listPaneWidth);
+    }
+  }, [settingsLoaded]);
 
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   const [drawer, setDrawer] = useState<"left" | "list" | null>(null);
@@ -164,6 +206,11 @@ export function MainWindow() {
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onPointerUp);
         window.removeEventListener("pointercancel", onPointerUp);
+        if (pane === "left") {
+          void patchSettings({ leftSidebarWidth: Math.round(leftWidthRef.current) });
+        } else {
+          void patchSettings({ listPaneWidth: Math.round(listWidthRef.current) });
+        }
       };
 
       window.addEventListener("pointermove", onPointerMove);
@@ -217,16 +264,114 @@ export function MainWindow() {
 
   useEffect(() => {
     void loadSettings().catch((error) => console.error("Failed to initialize settings:", error));
+    void loadWorkspacePrefs().catch((error) => console.error("Failed to initialize workspace prefs:", error));
     void refreshAll();
-  }, [loadSettings, refreshAll]);
+  }, [loadSettings, loadWorkspacePrefs, refreshAll]);
+
+  useEffect(() => {
+    currentEntryRef.current = activeNote
+      ? {
+          id: activeNote.id,
+          title: activeNote.title,
+          updatedAt: activeNote.updatedAt,
+          filters: { days, view, selectedTag, sortBy, searchQuery },
+          top: 0,
+        }
+      : null;
+  });
+
+  useEffect(() => {
+    return useNotesStore.subscribe((next, prior) => {
+      if (next.selectedNoteId === prior.selectedNoteId) return;
+      const base = currentEntryRef.current;
+      if (!base) return;
+      const list = document.querySelector("[data-note-scroll]");
+      const top = list?.getBoundingClientRect().top ?? 0;
+      const anchor = list
+        ? Array.from(list.querySelectorAll(".note-row")).find((row) => row.getBoundingClientRect().bottom > top)
+        : null;
+      const snapshot: HistoryEntry = {
+        ...base,
+        position: editorRef.current?.position(),
+        top: list?.scrollTop ?? 0,
+        anchor: anchor?.id.slice(5),
+        offset: anchor ? anchor.getBoundingClientRect().top - top : 0,
+        loaded: list?.childElementCount,
+      };
+      const h = historyRef.current;
+      if (!h.traveling) {
+        h.before = [...h.before.slice(-49), snapshot];
+        h.after = [];
+        setHistoryAvail({ back: h.before.length > 0, forward: false });
+      }
+      setRecentNotes((rows) => [snapshot, ...rows.filter((r) => r.id !== snapshot.id)].slice(0, 20));
+    });
+  }, []);
+
+  const travelHistory = useCallback(
+    (entry: HistoryEntry | undefined, direction?: "before" | "after") => {
+      if (!entry) return;
+      void runAction(async () => {
+        const h = historyRef.current;
+        if (h.traveling) return;
+        const base = currentEntryRef.current;
+        const list = document.querySelector("[data-note-scroll]");
+        const top = list?.getBoundingClientRect().top ?? 0;
+        const anchor = list
+          ? Array.from(list.querySelectorAll(".note-row")).find((row) => row.getBoundingClientRect().bottom > top)
+          : null;
+        const departing: HistoryEntry | null = base
+          ? {
+              ...base,
+              position: editorRef.current?.position(),
+              top: list?.scrollTop ?? 0,
+              anchor: anchor?.id.slice(5),
+              offset: anchor ? anchor.getBoundingClientRect().top - top : 0,
+              loaded: list?.childElementCount,
+            }
+          : null;
+        h.traveling = Boolean(direction);
+        try {
+          if (!(await revisit(entry.id, entry.filters, entry.anchor, entry.loaded))) {
+            showToast(t("editor.noteUnavailable"));
+            return;
+          }
+          if (direction) {
+            h[direction].pop();
+            if (departing) h[direction === "before" ? "after" : "before"].push(departing);
+          }
+          requestAnimationFrame(() => {
+            if (useNotesStore.getState().selectedNoteId !== entry.id) return;
+            if (entry.position) editorRef.current?.restore(entry.position);
+            const scroller = document.querySelector("[data-note-scroll]");
+            if (scroller) {
+              scroller.scrollTop = entry.top;
+              const el = entry.anchor && document.getElementById("note-" + entry.anchor);
+              if (el) scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (entry.offset ?? 0);
+            }
+          });
+        } finally {
+          h.traveling = false;
+          setHistoryAvail({ back: h.before.length > 0, forward: h.after.length > 0 });
+        }
+      });
+    },
+    [revisit, runAction, showToast, t],
+  );
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const label = currentWindowLabel();
     return disposeTauriListeners(
       api.onNotesChanged((ev) => {
+        if (ev.sourceWindow !== label || ev.noteId !== editor.getSnapshot().note?.id) {
+          setBacklinksNonce((n) => n + 1);
+        }
         if (ev.sourceWindow === label) return;
         void refreshAll();
+      }),
+      api.onWorkspacePrefsChanged(() => {
+        void loadWorkspacePrefs();
       }),
       api.onExitBlocked(() => showToast(t("editor.exitBlocked"))),
       api.onSelectNote((id) => void runAction(async () => {
@@ -516,10 +661,34 @@ export function MainWindow() {
       counts={counts}
       tags={tags}
       activeView={view}
+      activeDays={days}
+      activeSortBy={sortBy}
+      activeSearchQuery={searchQuery}
       selectedTag={selectedTag}
       language={language}
       onSelectView={(v) => { setDrawer(null); void runAction(() => setView(v)); }}
       onSelectTag={(tag) => { setDrawer(null); void runAction(() => setTagFilter(tag)); }}
+      onCreateNoteWithTag={(tag) => {
+        setDrawer(null);
+        void runAction(async () => {
+          const created = await createNewNote(tag);
+          if (created) setTimeout(() => {
+            if (editor.getSnapshot().composingNew) editorRef.current?.focus("start");
+          }, 40);
+        });
+      }}
+      onApplySavedFilter={(filter: SavedFilter) => {
+        setDrawer(null);
+        void runAction(() =>
+          openFilters({
+            view: filter.view,
+            selectedTag: filter.selectedTag,
+            sortBy: filter.sortBy,
+            searchQuery: filter.searchQuery,
+            days: filter.days,
+          }),
+        );
+      }}
       onRenameTag={(oldName, newName) => void runAction(() => renameTag(oldName, newName))}
       theme={settings.theme}
       themeMotion={settings.themeMotion}
@@ -546,7 +715,7 @@ export function MainWindow() {
       sortBy={sortBy}
       searchQuery={searchQuery}
       language={language}
-      onSelectNote={(id) => { setDrawer(null); openNote(id, searchQuery); }}
+      onSelectNote={(id, query, task) => { setDrawer(null); openNote(id, query ?? searchQuery, task); }}
       onSelectTag={(tag) => { setDrawer(null); void runAction(() => setTagFilter(tag)); }}
       onChangeSort={(sort) => void setSortBy(sort)}
       onChangeSearch={(query) => void setSearchQuery(query)}
@@ -562,13 +731,33 @@ export function MainWindow() {
       onRestore={(id) => void runAction(() => restoreNote(id))}
       onPermanentDelete={handleRequestPermanentDelete}
       onEmptyTrash={handleRequestEmptyTrash}
+      onToggleOpenTask={async (noteId, ordinal, openCount, hash) => {
+        await afterSave(async () => {
+          try {
+            await api.toggleOpenTask(noteId, ordinal, openCount, hash);
+            showToast(t("list.taskChecked"));
+            await refreshAll();
+          } catch (error) {
+            if (errorReason(error) === NOTE_EDIT_CONFLICT) {
+              showToast(t("list.taskConflict"));
+              await refreshAll();
+            } else {
+              throw error;
+            }
+          }
+        });
+      }}
     />
   );
   const inspector = (
     <InspectorPanel
       note={activeNote}
       language={language}
+      callouts={callouts}
+      refreshNonce={backlinksNonce}
       onJumpToHeading={(idx) => { setDrawer(null); editorRef.current?.scrollToHeading(idx); }}
+      onJumpToPos={(pos) => { setDrawer(null); editorRef.current?.jump(pos); }}
+      onOpenNote={(id) => { setDrawer(null); openNote(id); }}
       onRestoreRevision={(revId) => void handleRestoreRevision(revId)}
       onSelectTag={(tag) => { setDrawer(null); void runAction(() => setTagFilter(tag)); }}
     />
@@ -585,11 +774,17 @@ export function MainWindow() {
       {/* Top Native-Integrated Title Bar */}
       <header
         data-tauri-drag-region
-        className="workspace-header drag-region flex h-[52px] shrink-0 items-center justify-between border-b px-3 select-none"
+        onDoubleClick={(e) => {
+          if (!mac && isTauriRuntime() && e.target === e.currentTarget) {
+            void getCurrentWindow().toggleMaximize();
+          }
+        }}
+        className="workspace-header drag-region flex h-[52px] shrink-0 items-center justify-between border-b select-none"
         style={{
           background: "var(--bg-titlebar)",
           borderColor: "var(--border-subtle)",
           paddingLeft: mac ? "78px" : "12px",
+          paddingRight: mac ? "12px" : "0px",
         }}
       >
         {/* Left: Brand + Left Sidebar & List Pane Toggles */}
@@ -620,7 +815,28 @@ export function MainWindow() {
             <Columns2 size={14} />
           </button>
 
-          <WorkspaceNav language={language} editorRef={editorRef} t={t} run={runAction} openNote={openNote} />
+          <button
+            type="button"
+            disabled={!historyAvail.back}
+            onClick={() => travelHistory(historyRef.current.before.at(-1), "before")}
+            aria-label={t("desk.back")}
+            data-tooltip={t("desk.back")}
+            className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:hover:bg-transparent"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <ArrowLeft size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={!historyAvail.forward}
+            onClick={() => travelHistory(historyRef.current.after.at(-1), "after")}
+            aria-label={t("desk.forward")}
+            data-tooltip={t("desk.forward")}
+            className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:hover:bg-transparent"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <ArrowRight size={14} />
+          </button>
           <span className="workspace-brand ml-1 flex items-center gap-1.5 text-[16px] font-semibold tracking-tight">
             <span
               className="flex h-5 w-5 items-center justify-center rounded-md"
@@ -701,16 +917,7 @@ export function MainWindow() {
             <PanelRight size={15} />
           </button>
 
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            data-shortcut={formatAccelerator("CmdOrCtrl+,")}
-            aria-label={t("sidebar.settings")}
-            className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            <Settings size={14} />
-          </button>
+          {!mac && <WindowControls t={t} />}
         </div>
       </header>
 
@@ -725,50 +932,70 @@ export function MainWindow() {
 
       {/* Main Three-Pane + Collapsible Right Inspector Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          className="pane-shell"
+          data-dragging={draggingPane === "left"}
+          style={{ width: layout.leftWidth > 0 ? layout.leftWidth : 0, opacity: layout.leftWidth > 0 ? 1 : 0 }}
+          aria-hidden={layout.leftWidth === 0}
+        >
+          {layout.leftWidth > 0 && sidebar}
+        </div>
         {layout.leftWidth > 0 && (
-          <>
-            {sidebar}
-            <div
-              className="pane-resizer"
-              data-tooltip={t("tips.resize")}
-              role="separator" aria-orientation="vertical" aria-label={t("sidebar.views")}
-              tabIndex={0} aria-valuemin={176} aria-valuemax={layout.maxLeft} aria-valuenow={layout.leftWidth}
-              onDoubleClick={() => setLeftWidth(192)}
-              onKeyDown={(e) => {
-                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-                e.preventDefault();
-                setLeftWidth(Math.max(176, Math.min(layout.maxLeft, layout.leftWidth + (e.key === "ArrowLeft" ? -8 : 8))));
-              }}
-              data-dragging={draggingPane === "left"}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                startResize("left", e.clientX);
-              }}
-            />
-          </>
+          <div
+            className="pane-resizer"
+            data-tooltip={t("tips.resize")}
+            role="separator" aria-orientation="vertical" aria-label={t("sidebar.views")}
+            tabIndex={0} aria-valuemin={176} aria-valuemax={layout.maxLeft} aria-valuenow={layout.leftWidth}
+            onDoubleClick={() => {
+              setLeftWidth(192);
+              void patchSettings({ leftSidebarWidth: 192 });
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+              e.preventDefault();
+              const next = Math.max(176, Math.min(layout.maxLeft, layout.leftWidth + (e.key === "ArrowLeft" ? -8 : 8)));
+              setLeftWidth(next);
+              void patchSettings({ leftSidebarWidth: next });
+            }}
+            data-dragging={draggingPane === "left"}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              startResize("left", e.clientX);
+            }}
+          />
         )}
 
+        <div
+          className="pane-shell"
+          data-dragging={draggingPane === "list"}
+          style={{ width: layout.listWidth > 0 ? layout.listWidth : 0, opacity: layout.listWidth > 0 ? 1 : 0 }}
+          aria-hidden={layout.listWidth === 0}
+        >
+          {layout.listWidth > 0 && noteList}
+        </div>
         {layout.listWidth > 0 && (
-          <>
-            {noteList}
-            <div
-              className="pane-resizer"
-              data-tooltip={t("tips.resize")}
-              role="separator" aria-orientation="vertical" aria-label={t("list.width")}
-              tabIndex={0} aria-valuemin={228} aria-valuemax={layout.maxList} aria-valuenow={layout.listWidth}
-              onDoubleClick={() => setListWidth(280)}
-              onKeyDown={(e) => {
-                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-                e.preventDefault();
-                setListWidth(Math.max(228, Math.min(layout.maxList, layout.listWidth + (e.key === "ArrowLeft" ? -8 : 8))));
-              }}
-              data-dragging={draggingPane === "list"}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                startResize("list", e.clientX);
-              }}
-            />
-          </>
+          <div
+            className="pane-resizer"
+            data-tooltip={t("tips.resize")}
+            role="separator" aria-orientation="vertical" aria-label={t("list.width")}
+            tabIndex={0} aria-valuemin={228} aria-valuemax={layout.maxList} aria-valuenow={layout.listWidth}
+            onDoubleClick={() => {
+              setListWidth(280);
+              void patchSettings({ listPaneWidth: 280 });
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+              e.preventDefault();
+              const next = Math.max(228, Math.min(layout.maxList, layout.listWidth + (e.key === "ArrowLeft" ? -8 : 8)));
+              setListWidth(next);
+              void patchSettings({ listPaneWidth: next });
+            }}
+            data-dragging={draggingPane === "list"}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              startResize("list", e.clientX);
+            }}
+          />
         )}
 
         {/* Center Editor Canvas */}
@@ -871,9 +1098,13 @@ export function MainWindow() {
               <div className="min-h-0 flex-1">
                 {settingsLoaded && (
                   <MarkdownEditor
-                    key={editorVersion}
                     ref={editorRef}
                     docKey={String(editorVersion)}
+                    noteId={activeNote?.id ?? null}
+                    initialFoldedHeadings={activeNote ? foldedHeadings[activeNote.id] : undefined}
+                    onFoldedHeadingsChange={setFoldedHeadings}
+                    onAnnotationsChange={setCallouts}
+                    richExtensions={richFormats}
                     autoFocus={saveState.composingNew}
                     contentMd={saveState.editorContentMd}
                     placeholder={t("editor.placeholder")}
@@ -921,7 +1152,13 @@ export function MainWindow() {
         </main>
 
         {/* Collapsible Right Inspector (Opt+Cmd+B / Ctrl+Alt+B) */}
-        {settings.rightSidebarOpen && inspector}
+        <div
+          className="pane-shell"
+          style={{ width: settings.rightSidebarOpen ? 264 : 0, opacity: settings.rightSidebarOpen ? 1 : 0 }}
+          aria-hidden={!settings.rightSidebarOpen}
+        >
+          {settings.rightSidebarOpen && inspector}
+        </div>
       </div>
 
       {undoDelete && !toastMessage && (
@@ -960,6 +1197,7 @@ export function MainWindow() {
       <CommandPalette
         open={paletteOpen}
         language={language}
+        recentNotes={recentNotes}
         onClose={() => setPaletteOpen(false)}
         onSelectNote={openNote}
         actions={commandActions}

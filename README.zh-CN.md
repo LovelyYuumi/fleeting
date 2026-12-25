@@ -1,6 +1,6 @@
 # Fleeting（闪念）
 
-![Version](https://img.shields.io/badge/version-v0.3.1-c85a32?style=flat-square)
+![Version](https://img.shields.io/badge/version-v0.4.0-c85a32?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-6b645b?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-23201c?style=flat-square)
 
@@ -88,13 +88,13 @@ irm https://raw.githubusercontent.com/LovelyYuumi/fleeting/main/scripts/install.
 
 ### 写作、回顾与备份
 
-- 在空行输入 `/` 插入标注、表格或代码块。选中文本可强调重点，点击图片可离线识别中英文。用 `⌘/Ctrl + Shift + F` 在当前笔记中查找。
-- 打开「笔记导航」可查看反向链接和待办。右上角的「显示笔记详情」可在正文旁展开大纲、历史和信息。再次点击收起。
-- 速记可新建笔记、追加到今天或最近的笔记。保存位置和代码语言菜单跟随主题，支持方向键、Enter 和 Esc。参阅[写作与回顾指南](docs/refactor/writing-guide.md)。
+- 在空行输入 `/` 插入标注、表格或代码块，或输入 `[[` 插入双向链接。选中文本可强调重点，点击图片可调用 macOS Vision / Windows `Windows.Media.Ocr` 系统原生离线 OCR。用 `⌘/Ctrl + Shift + F` 在当前笔记中查找。
+- 左栏提供「常用筛选」，待办视图支持「按笔记 / 按任务」切换并直接勾选未完成任务。右上角展开右栏，即可在正文旁查看「大纲与标注」「历史（含行级差异对比）」和「信息（含反向链接）」。
+- 速记可新建笔记、追加到今天或最近的笔记；唤出时跟随鼠标所在显示器并随内容柔和增高，在 macOS 收起后自动把焦点交还给上一个应用。保存位置和代码语言菜单跟随主题，支持方向键、Enter 和 Esc。参阅[写作与回顾指南](docs/refactor/writing-guide.md)。
 
 - 新建后输入内容才会创建记录。无标签的笔记可从「未分类」找到。按 Esc 或点击速记窗右上角的 × 可以保留草稿并收起，下次唤起可继续编辑。标签建议展开时，第一次 Esc 只关闭建议。按 ⌘/Ctrl + Enter 保存为笔记并收起，或选择「保存并继续写」直接转到主窗口。
-- 列表每次显示 60 条，可继续加载。筛选不会切走当前笔记。点右栏「历史」中的时间可预览快照与当前版本的变化范围。
-- 在「设置 → 整库备份与恢复」选择「创建整库备份」。自动备份默认关闭，选定每天或每周并指定存放目录后启用。请妥善保管整个 Fleeting-Backup 文件夹，内容未加密，包含历史、回收站、草稿、偏好和引用的图片。
+- 列表每次显示 60 条，可继续加载；筛选不会切走当前笔记。右键点击笔记卡片或标签可快捷操作，空搜索打开命令面板（`⌘/Ctrl + K`）可直达最近访问的笔记。
+- 在「设置 → 整库备份与恢复」选择「创建整库备份」。自动备份默认关闭，选定周期、目录与保留份数后启用（手动备份不会被自动轮换清理）。请妥善保管整个 Fleeting-Backup 文件夹，内容未加密，包含历史、回收站、草稿、偏好和引用的图片。设置页还支持预览并安全清理未被引用的孤儿图片。
 - 「校验并恢复到新文件夹」会核对数据库与图片，在所选位置创建独立的 Fleeting-Restored 资料目录。只使用可信来源。当前版本不会自动切换资料库，也不会覆盖正在使用的数据。Markdown 归档仍用于跨工具交换。
 
 ### 应用内更新

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, BookOpen, DatabaseBackup, FolderOpen, FolderSync, RotateCcw, Upload, X } from "lucide-react";
+import { Archive, BookOpen, DatabaseBackup, FolderOpen, FolderSync, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { AutoBackup } from "./AutoBackup";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { ThemePicker } from "@/components/appearance/ThemePicker";
 import { AppUpdateSettings } from "@/components/update/AppUpdateNotice";
 import type { AppUpdateController } from "@/lib/appUpdate";
@@ -9,7 +10,13 @@ import { formatAccelerator, keyboardEventToAccelerator } from "@/lib/platform";
 import { useModalDialog } from "@/lib/dialogDismiss";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { translate } from "@/i18n";
-import type { AppSettings, LanguageCode } from "@/types";
+import type { AppSettings, LanguageCode, OrphanAttachmentReport } from "@/types";
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 interface SettingsModalProps {
   update: AppUpdateController;
@@ -45,6 +52,9 @@ export function SettingsModal({
   const [replayingOnboarding, setReplayingOnboarding] = useState(false);
   const [replayFailed, setReplayFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [orphanReport, setOrphanReport] = useState<OrphanAttachmentReport | null>(null);
+  const [gcStatus, setGcStatus] = useState<string | null>(null);
+  const [gcConfirmOpen, setGcConfirmOpen] = useState(false);
   const appearanceRequest = useRef(0);
 
   useModalDialog(dialogRef, open, () => {
@@ -56,6 +66,9 @@ export function SettingsModal({
     appearanceRequest.current += 1;
     setThemeSaveFailed(false);
     setReplayFailed(false);
+    setOrphanReport(null);
+    setGcStatus(null);
+    setGcConfirmOpen(false);
     onClose();
   });
 
@@ -114,6 +127,41 @@ export function SettingsModal({
       onNotesImported(res.importedCount);
     } catch {
       setReport(t("settings.importFailed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleScanOrphans = async () => {
+    if (busy || !isTauriRuntime()) return;
+    setBusy(true);
+    setGcStatus(t("gc.scanning"));
+    setOrphanReport(null);
+    try {
+      const report = await api.scanOrphanAttachments();
+      setOrphanReport(report);
+      setGcStatus(
+        report.count === 0
+          ? t("gc.none")
+          : t("gc.found", { count: report.count, size: formatBytes(report.totalBytes) }),
+      );
+    } catch {
+      setGcStatus(t("gc.failed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCleanupOrphans = async () => {
+    setGcConfirmOpen(false);
+    if (busy || !isTauriRuntime()) return;
+    setBusy(true);
+    try {
+      const cleaned = await api.cleanupOrphanAttachments();
+      setOrphanReport(null);
+      setGcStatus(t("gc.cleaned", { count: cleaned.count, size: formatBytes(cleaned.totalBytes) }));
+    } catch {
+      setGcStatus(t("gc.failed"));
     } finally {
       setBusy(false);
     }
@@ -471,6 +519,41 @@ export function SettingsModal({
               </button>
             </div>
             <AutoBackup t={t} />
+            <div className="backup-schedule">
+              <div className="backup-line">
+                <div className="backup-location">
+                  <span className="font-medium text-[var(--text-primary)]">{t("gc.title")}</span>
+                  <p>{t("gc.desc")}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    className="backup-choose"
+                    disabled={busy}
+                    onClick={() => void handleScanOrphans()}
+                  >
+                    {t("gc.scan")}
+                  </button>
+                  {orphanReport && orphanReport.count > 0 && (
+                    <button
+                      type="button"
+                      className="backup-choose"
+                      style={{ color: "var(--danger)", borderColor: "var(--danger)" }}
+                      disabled={busy}
+                      onClick={() => setGcConfirmOpen(true)}
+                    >
+                      <Trash2 size={13} />
+                      {t("gc.clean")}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {gcStatus && (
+                <div className="backup-line backup-foot">
+                  <p role="status">{gcStatus}</p>
+                </div>
+              )}
+            </div>
             {report && <p role="status" className="select-text break-all text-[13px]">{report}</p>}
             {exportError && (
               <p role="alert" className="break-words text-[12px]" style={{ color: "var(--danger)" }}>
@@ -486,6 +569,20 @@ export function SettingsModal({
           )}
         </div>
       </div>
+      <ConfirmDialog
+        open={gcConfirmOpen}
+        destructive
+        title={t("gc.confirmTitle")}
+        message={
+          orphanReport
+            ? t("gc.confirmMessage", { count: orphanReport.count, size: formatBytes(orphanReport.totalBytes) })
+            : ""
+        }
+        confirmLabel={t("gc.clean")}
+        cancelLabel={t("common.cancel")}
+        onConfirm={() => void handleCleanupOrphans()}
+        onCancel={() => setGcConfirmOpen(false)}
+      />
     </dialog>
   );
 }

@@ -18,6 +18,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   leftSidebarOpen: true,
   listPaneOpen: true,
   rightSidebarOpen: false,
+  leftSidebarWidth: 192,
+  listPaneWidth: 280,
+  highlightBold: false,
 };
 
 interface SettingsState {
@@ -54,11 +57,25 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       return;
     }
     const [settings, appInfo] = await Promise.all([api.getSettings(), api.getAppInfo()]);
-    confirmed = settings;
+    let resolved = { ...DEFAULT_SETTINGS, ...settings };
+    // One-time silent migration of legacy bold highlighter toggle into SQLite.
+    try {
+      const legacyPen = localStorage.getItem("fleeting.pen");
+      if (legacyPen !== null) {
+        if (legacyPen === "true" && !resolved.highlightBold) {
+          resolved = { ...resolved, highlightBold: true };
+          void api.updateSettings(resolved).catch(() => {});
+        }
+        localStorage.removeItem("fleeting.pen");
+      }
+    } catch {
+      // ignore localStorage errors
+    }
+    confirmed = resolved;
     setAttachmentsDir(appInfo.attachmentsDir);
-    applyAppearance(settings.theme, settings.themeMotion);
-    applyFontSizeToDocument(settings.fontSize);
-    set({ settings, appInfo, loaded: true });
+    applyAppearance(resolved.theme, resolved.themeMotion);
+    applyFontSizeToDocument(resolved.fontSize);
+    set({ settings: resolved, appInfo, loaded: true });
   },
 
   applyExternalSettings: (next) => {

@@ -1,23 +1,38 @@
 import { useMemo, useState } from "react";
 import {
+  Bookmark,
   CheckSquare,
   ChevronDown,
   ChevronRight,
   Edit3,
+  FilePlus2,
   FileText,
+  Filter,
   Hash,
   Inbox,
   Keyboard,
   Pin,
+  Plus,
   Settings,
   Trash2,
+  X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { ContextMenu, type ContextMenuItem } from "@/components/common/ContextMenu";
 import { ThemePopover } from "@/components/appearance/ThemePopover";
 import { buildTagTree, type TagTreeNode } from "@/lib/tagTree";
 import { formatAccelerator } from "@/lib/platform";
+import { useWorkspacePrefsStore } from "@/stores/useWorkspacePrefsStore";
 import { translate } from "@/i18n";
-import type { LanguageCode, SidebarCounts, SmartView, TagCount, ThemePreference } from "@/types";
+import type {
+  LanguageCode,
+  SavedFilter,
+  SidebarCounts,
+  SmartView,
+  SortBy,
+  TagCount,
+  ThemePreference,
+} from "@/types";
 
 interface SidebarProps {
   width: number;
@@ -25,12 +40,17 @@ interface SidebarProps {
   counts: SidebarCounts;
   tags: TagCount[];
   activeView: SmartView;
+  activeDays: number;
+  activeSortBy: SortBy;
+  activeSearchQuery: string;
   selectedTag: string | null;
   language: LanguageCode;
   theme: ThemePreference;
   themeMotion: boolean;
   onSelectView: (view: SmartView) => void;
   onSelectTag: (tag: string) => void;
+  onCreateNoteWithTag: (tag: string) => void;
+  onApplySavedFilter: (filter: SavedFilter) => void;
   onRenameTag: (oldName: string, newName: string) => void;
   onThemeChange: (theme: ThemePreference) => Promise<unknown>;
   onThemeMotionChange: (motion: boolean) => Promise<unknown>;
@@ -44,12 +64,17 @@ export function Sidebar({
   counts,
   tags,
   activeView,
+  activeDays,
+  activeSortBy,
+  activeSearchQuery,
   selectedTag,
   language,
   theme,
   themeMotion,
   onSelectView,
   onSelectTag,
+  onCreateNoteWithTag,
+  onApplySavedFilter,
   onRenameTag,
   onThemeChange,
   onThemeMotionChange,
@@ -58,10 +83,17 @@ export function Sidebar({
 }: SidebarProps) {
   const t = (k: string, vars?: Record<string, string | number>) => translate(language, k, vars);
   const tagTree = useMemo(() => buildTagTree(tags), [tags]);
+  const savedFilters = useWorkspacePrefsStore((s) => s.savedFilters);
+  const setSavedFilters = useWorkspacePrefsStore((s) => s.setSavedFilters);
+
   const [collapsedPaths, setCollapsedPaths] = useState<Record<string, boolean>>({});
   const [renamingTag, setRenamingTag] = useState<string | null>(null);
   const [renamePreview, setRenamePreview] = useState<{ from: string; to: string; count: number } | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [addingFilter, setAddingFilter] = useState(false);
+  const [filterName, setFilterName] = useState("");
+  const [filterDays, setFilterDays] = useState<number>(activeDays || 0);
+  const [menu, setMenu] = useState<{ x: number; y: number; label: string; items: ContextMenuItem[] } | null>(null);
 
   const toggleExpand = (path: string) => {
     setCollapsedPaths((prev) => ({ ...prev, [path]: !prev[path] }));
@@ -78,6 +110,26 @@ export function Sidebar({
       setRenamePreview({ from: renamingTag, to: renameDraft.trim(), count: tag?.totalCount ?? tag?.count ?? 0 });
     }
     setRenamingTag(null);
+  };
+
+  const saveCurrentFilter = () => {
+    const name = filterName.trim();
+    if (!name) return;
+    const next: SavedFilter = {
+      name,
+      view: activeView,
+      selectedTag,
+      sortBy: activeSortBy,
+      searchQuery: activeSearchQuery,
+      days: filterDays,
+    };
+    void setSavedFilters([...savedFilters, next]);
+    setFilterName("");
+    setAddingFilter(false);
+  };
+
+  const removeSavedFilter = (index: number) => {
+    void setSavedFilters(savedFilters.filter((_, idx) => idx !== index));
   };
 
   const views: { id: SmartView; label: string; count: number; icon: React.ReactNode }[] = [
@@ -122,6 +174,35 @@ export function Sidebar({
       return (
         <div key={node.fullPath}>
           <div
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setMenu({
+                x: e.clientX,
+                y: e.clientY,
+                label: `#${node.fullPath}`,
+                items: [
+                  {
+                    id: "filter",
+                    label: t("sidebar.filterByTag"),
+                    icon: Filter,
+                    onSelect: () => onSelectTag(node.fullPath),
+                  },
+                  {
+                    id: "new",
+                    label: t("sidebar.newWithTag"),
+                    icon: FilePlus2,
+                    onSelect: () => onCreateNoteWithTag(node.fullPath),
+                  },
+                  {
+                    id: "rename",
+                    label: t("sidebar.renameTag"),
+                    icon: Edit3,
+                    separator: true,
+                    onSelect: () => startRename(node.fullPath),
+                  },
+                ],
+              });
+            }}
             className={`group flex items-center rounded-lg pr-1.5 transition-colors ${
               isSelected ? "" : "hover:bg-[var(--bg-hover)]"
             }`}
@@ -194,7 +275,7 @@ export function Sidebar({
     >
       <div className="fleeting-scroll flex-1 overflow-y-auto px-2.5 py-3">
         {/* Smart Views */}
-        <div className="mb-5">
+        <div className="mb-4">
           <div
             className="mb-1.5 px-2.5 text-[11px] font-semibold tracking-wider uppercase"
             style={{ color: "var(--text-muted)" }}
@@ -242,6 +323,127 @@ export function Sidebar({
           </nav>
         </div>
 
+        {/* Saved Filters */}
+        <div className="mb-4">
+          <div className="mb-1.5 flex items-center justify-between px-2.5">
+            <span
+              className="text-[11px] font-semibold tracking-wider uppercase"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {t("sidebar.savedFilters")}
+            </span>
+            <button
+              type="button"
+              aria-label={t("sidebar.saveFilter")}
+              data-tooltip={t("sidebar.saveFilter")}
+              onClick={() => {
+                setFilterDays(activeDays || 0);
+                setAddingFilter((v) => !v);
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {addingFilter ? <X size={12} /> : <Plus size={12} />}
+            </button>
+          </div>
+
+          {addingFilter && (
+            <div className="mb-2 space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2">
+              <input
+                type="text"
+                autoFocus
+                value={filterName}
+                placeholder={t("desk.name")}
+                onChange={(e) => setFilterName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Enter") saveCurrentFilter();
+                  if (e.key === "Escape") setAddingFilter(false);
+                }}
+                className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1 text-[12px] outline-none focus:border-[var(--accent)]"
+              />
+              <div className="flex flex-wrap gap-1">
+                {[0, 7, 30].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    aria-pressed={filterDays === d}
+                    onClick={() => setFilterDays(d)}
+                    className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                    style={{
+                      background: filterDays === d ? "var(--accent-soft)" : "var(--bg-hover)",
+                      color: filterDays === d ? "var(--accent)" : "var(--text-secondary)",
+                    }}
+                  >
+                    {t("desk.days" + d)}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={!filterName.trim()}
+                onClick={saveCurrentFilter}
+                className="w-full rounded-md bg-[var(--accent)] py-1 text-[11.5px] font-medium text-[var(--on-accent)] disabled:opacity-40"
+              >
+                {t("desk.save")}
+              </button>
+            </div>
+          )}
+
+          {savedFilters.length === 0 ? (
+            !addingFilter && (
+              <p className="px-2.5 py-1 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {t("sidebar.noSavedFilters")}
+              </p>
+            )
+          ) : (
+            <div className="space-y-0.5">
+              {savedFilters.map((item, idx) => (
+                <div
+                  key={`${item.name}-${idx}`}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      label: item.name,
+                      items: [
+                        {
+                          id: "remove",
+                          label: t("desk.remove"),
+                          icon: Trash2,
+                          danger: true,
+                          onSelect: () => removeSavedFilter(idx),
+                        },
+                      ],
+                    });
+                  }}
+                  className="group flex items-center rounded-lg px-2.5 py-1 transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onApplySavedFilter(item)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left text-[12.5px]"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    <Bookmark size={12} className="shrink-0" style={{ color: "var(--accent)" }} />
+                    <span className="truncate">{item.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("desk.remove")}
+                    onClick={() => removeSavedFilter(idx)}
+                    className="flex size-5 shrink-0 items-center justify-center rounded opacity-0 group-hover:opacity-80 focus-visible:opacity-100"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Nested Tags Tree */}
         <div>
           <div
@@ -260,15 +462,21 @@ export function Sidebar({
         </div>
       </div>
 
-      <ConfirmDialog open={renamePreview !== null} title={t("sidebar.renameTag")}
+      <ConfirmDialog
+        open={renamePreview !== null}
+        title={t("sidebar.renameTag")}
         message={renamePreview ? t("sidebar.renamePreview", renamePreview) : ""}
-        confirmLabel={t("common.confirm")} cancelLabel={t("common.cancel")}
+        confirmLabel={t("common.confirm")}
+        cancelLabel={t("common.cancel")}
         onCancel={() => setRenamePreview(null)}
         onConfirm={() => {
           if (renamePreview) onRenameTag(renamePreview.from, renamePreview.to);
           setRenamePreview(null);
         }}
       />
+
+      {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
+
       {/* Bottom Footer Actions */}
       <div
         className="flex items-center justify-between border-t px-2.5 py-2"

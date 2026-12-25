@@ -8,16 +8,24 @@ import type {
   Reference,
   AppSettings,
   AttachmentInfo,
+  AutoBackupConfig,
   ExportResult,
   ImportResult,
   Note,
   NoteFilter,
+  NoteLinkStatus,
   NoteRevision,
   NotesChangedEvent,
   NoteSummary,
+  OcrResult,
+  OrphanAttachmentReport,
+  PinnedWindowState,
+  SavedFilter,
   SearchResult,
   SidebarCounts,
   TagCount,
+  UserTemplate,
+  WorkspacePrefs,
 } from "@/types";
 
 export function isTauriRuntime(): boolean {
@@ -115,8 +123,38 @@ export const api = {
     invoke<string>("get_revision_content", { noteId, revisionId }),
   restoreNoteRevision: (noteId: string, revisionId: number, expectedContentHash: string) =>
     invoke<Note>("restore_note_revision", { noteId, revisionId, expectedContentHash }),
-  saveImageAttachment: (bytes: number[], mimeType: string) =>
-    invoke<AttachmentInfo>("save_image_attachment", { bytes, mimeType }),
+  saveImageAttachment: (bytes: Uint8Array | ArrayBuffer, mimeType: string) =>
+    invoke<AttachmentInfo>("save_image_attachment", bytes, {
+      headers: { "x-mime-type": mimeType },
+    }),
+  scanOrphanAttachments: () => invoke<OrphanAttachmentReport>("scan_orphan_attachments"),
+  cleanupOrphanAttachments: () => invoke<OrphanAttachmentReport>("cleanup_orphan_attachments"),
+  toggleOpenTask: (
+    noteId: string,
+    ordinal: number,
+    expectedOpenCount: number,
+    expectedContentHash: string,
+  ) =>
+    invoke<Note>("toggle_open_task", {
+      noteId,
+      ordinal,
+      expectedOpenCount,
+      expectedContentHash,
+    }),
+  checkNoteLinks: (noteIds: string[]) =>
+    invoke<Record<string, NoteLinkStatus>>("check_note_links", { noteIds }),
+  getWorkspacePrefs: () => invoke<WorkspacePrefs>("get_workspace_prefs"),
+  saveTemplates: (templates: UserTemplate[]) => invoke<void>("save_templates", { templates }),
+  saveSavedFilters: (filters: SavedFilter[]) => invoke<void>("save_saved_filters", { filters }),
+  saveFoldedHeadings: (noteId: string, headings: number[]) =>
+    invoke<void>("save_folded_headings", { noteId, headings }),
+  saveAutoBackupConfig: (config: AutoBackupConfig) =>
+    invoke<void>("save_auto_backup_config", { config }),
+  savePinnedWindowState: (noteId: string, state: PinnedWindowState) =>
+    invoke<void>("save_pinned_window_state", { noteId, state }),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+  recognizeAttachmentOcr: (filename: string) =>
+    invoke<OcrResult>("recognize_attachment_ocr", { filename }),
   saveOriginal: async (filename: string) => {
     const dest = await saveDialog({ defaultPath: filename,
       filters: [{ name: "Image", extensions: [filename.split(".").pop()!] }] });
@@ -135,7 +173,8 @@ export const api = {
   getDraft: () => invoke<string>("get_draft"),
   saveDraft: (content: string) => invoke<void>("save_draft", { content }),
   toggleQuickCapture: () => invoke<void>("toggle_quick_capture"),
-  hideQuickCapture: () => invoke<void>("hide_quick_capture"),
+  hideQuickCapture: (restoreFocus = true) =>
+    invoke<void>("hide_quick_capture", { restoreFocus }),
   toggleMainWindow: () => invoke<void>("toggle_main_window"),
   openMainWindow: (noteId?: string) => invoke<void>("open_main_window", { noteId: noteId ?? null }),
   openPinnedNote: (noteId: string) => invoke<void>("open_pinned_note", { noteId }),
@@ -150,7 +189,8 @@ export const api = {
 
   // Dialog helpers
   pickDirectory: (title: string) => openDialog({ directory: true, multiple: false, title }),
-  createBackup: (parent: string) => invoke<ExportResult>("create_backup", { parent }),
+  createBackup: (parent: string, automatic = false, keepCount = 0) =>
+    invoke<ExportResult>("create_backup", { parent, automatic, keepCount }),
   restoreBackupCopy: (source: string, parent: string) =>
     invoke<ExportResult>("restore_backup_copy", { source, parent }),
   pickSaveMarkdownPath: (defaultName: string) =>
@@ -182,4 +222,8 @@ export const api = {
     listen("fleeting://quick-capture-opened", () => cb()),
   onSelectNote: (cb: (noteId: string) => void): Promise<UnlistenFn> =>
     listen<string>("fleeting://select-note", (e) => cb(e.payload)),
+  onWindowVisibility: (cb: (visible: boolean) => void): Promise<UnlistenFn> =>
+    listen<boolean>("fleeting://window-visibility", (e) => cb(e.payload)),
+  onWorkspacePrefsChanged: (cb: (section: string) => void): Promise<UnlistenFn> =>
+    listen<string>("fleeting://workspace-prefs-changed", (e) => cb(e.payload)),
 };

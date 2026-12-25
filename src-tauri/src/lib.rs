@@ -4,6 +4,7 @@ mod commands;
 mod db;
 mod error;
 mod models;
+mod ocr;
 mod parser;
 mod port;
 mod updater;
@@ -139,9 +140,17 @@ pub fn run() {
 
             // If launched with --hidden (e.g. autostart), keep main window hidden in tray
             let args: Vec<String> = std::env::args().collect();
-            if args.iter().any(|a| a == "--hidden") {
-                if let Some(main_win) = app.get_webview_window("main") {
+            if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(target_os = "windows")]
+                let _ = main_win.set_decorations(false);
+                if args.iter().any(|a| a == "--hidden") {
                     let _ = main_win.hide();
+                    let _ = tauri::Emitter::emit_to(
+                        app.handle(),
+                        "main",
+                        "fleeting://window-visibility",
+                        false,
+                    );
                 }
             }
 
@@ -156,7 +165,16 @@ pub fn run() {
                     } else if window.label() == "main" {
                         api.prevent_close();
                         let _ = window.hide();
+                        let _ = tauri::Emitter::emit_to(
+                            window,
+                            "main",
+                            "fleeting://window-visibility",
+                            false,
+                        );
                     } else if window.label() == "quick" || window.label().starts_with("pin-") {
+                        if let Some(note_id) = window.label().strip_prefix("pin-") {
+                            windows::save_pin_geometry(window.app_handle(), window, note_id);
+                        }
                         api.prevent_close();
                         let _ = tauri::Emitter::emit_to(
                             window,
@@ -198,6 +216,18 @@ pub fn run() {
             commands::restore_note_revision,
             commands::save_image_attachment,
             commands::read_attachment_data_url,
+            commands::scan_orphan_attachments,
+            commands::cleanup_orphan_attachments,
+            commands::toggle_open_task,
+            commands::check_note_links,
+            commands::get_workspace_prefs,
+            commands::save_templates,
+            commands::save_saved_filters,
+            commands::save_folded_headings,
+            commands::save_auto_backup_config,
+            commands::save_pinned_window_state,
+            commands::open_external_url,
+            commands::recognize_attachment_ocr,
             commands::get_settings,
             commands::update_settings,
             commands::commit_quick_capture,

@@ -2,7 +2,8 @@ use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::{Note, NoteRevision, SidebarCounts, TagCount};
 use crate::parser::{
-    compute_content_hash, parse_markdown, rename_tag_in_markdown, tokenize_for_fts,
+    compute_content_hash, note_links, parse_markdown, rename_tag_in_markdown, toggle_open_task_at,
+    tokenize_for_fts,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use uuid::Uuid;
@@ -36,8 +37,14 @@ pub(super) fn fetch_note_tags(conn: &Connection, note_id: &str) -> AppResult<Vec
 }
 
 fn sync_note_tags(conn: &Connection, note_id: &str, tags: &[String], now: i64) -> AppResult<()> {
+    let mut expected: Vec<String> = tags.to_vec();
+    expected.sort();
+    expected.dedup();
+    if fetch_note_tags(conn, note_id)? == expected {
+        return Ok(());
+    }
     conn.execute("DELETE FROM note_tags WHERE note_id = ?1", params![note_id])?;
-    for tag in tags {
+    for tag in &expected {
         conn.execute(
             "INSERT OR IGNORE INTO tags (name, created_at) VALUES (?1, ?2)",
             params![tag, now],
@@ -60,11 +67,27 @@ fn sync_note_tags(conn: &Connection, note_id: &str, tags: &[String], now: i64) -
 }
 
 fn sync_note_attachments(conn: &Connection, note_id: &str, filenames: &[String]) -> AppResult<()> {
+    let mut expected: Vec<String> = filenames.to_vec();
+    expected.sort();
+    expected.dedup();
+    let existing: Vec<String> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT a.filename FROM note_attachments na
+             INNER JOIN attachments a ON a.id = na.attachment_id
+             WHERE na.note_id = ?1
+             ORDER BY a.filename ASC",
+        )?;
+        let rows = stmt.query_map(params![note_id], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    if existing == expected {
+        return Ok(());
+    }
     conn.execute(
         "DELETE FROM note_attachments WHERE note_id = ?1",
         params![note_id],
     )?;
-    for filename in filenames {
+    for filename in &expected {
         if let Some(att_id) = conn
             .query_row(
                 "SELECT id FROM attachments WHERE filename = ?1",
@@ -78,6 +101,42 @@ fn sync_note_attachments(conn: &Connection, note_id: &str, filenames: &[String])
                 params![note_id, att_id],
             )?;
         }
+    }
+    Ok(())
+}
+
+fn sync_note_links(conn: &Connection, note_id: &str, content_md: &str) -> AppResult<()> {
+    let mut expected: Vec<String> = if content_md.contains("](./note-") {
+        note_links(content_md)
+            .into_iter()
+            .map(|r| content_md[r].to_string())
+            .filter(|id| id != note_id)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    expected.sort();
+    expected.dedup();
+
+    let existing: Vec<String> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT target_id FROM note_links WHERE source_id = ?1 ORDER BY target_id ASC",
+        )?;
+        let rows = stmt.query_map(params![note_id], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    if existing == expected {
+        return Ok(());
+    }
+    conn.execute(
+        "DELETE FROM note_links WHERE source_id = ?1",
+        params![note_id],
+    )?;
+    for target_id in &expected {
+        conn.execute(
+            "INSERT OR IGNORE INTO note_links (source_id, target_id) VALUES (?1, ?2)",
+            params![note_id, target_id],
+        )?;
     }
     Ok(())
 }
@@ -257,6 +316,33 @@ impl Database {
         Ok(())
     }
 
+    pub(super) fn backfill_note_links(&self) -> AppResult<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let key = "note_links_v1";
+        if tx
+            .prepare("SELECT 1 FROM app_settings WHERE key=?1")?
+            .exists([key])?
+        {
+            return Ok(());
+        }
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx
+                .prepare("SELECT id, content_md FROM notes WHERE instr(content_md, '](./note-') > 0")?;
+            let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        for (id, md) in rows {
+            sync_note_links(&tx, &id, &md)?;
+        }
+        tx.execute(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES(?1,'true',?2)",
+            params![key, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn create_note(&self, content_md: &str) -> AppResult<Note> {
         self.create_note_with_timestamps(content_md, None, None)
     }
@@ -318,6 +404,7 @@ impl Database {
 
         sync_note_tags(tx, &id, &parsed.tags, now)?;
         sync_note_attachments(tx, &id, &parsed.attachment_filenames)?;
+        sync_note_links(tx, &id, content_md)?;
         upsert_fts(tx, &id, &parsed.title, &parsed.plain_text, &parsed.tags)?;
         maybe_insert_revision(tx, &id, content_md, &hash, now, false)?;
 
@@ -421,8 +508,60 @@ impl Database {
     }
 
     pub fn get_note(&self, note_id: &str) -> AppResult<Note> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn();
         read_note_inner(&conn, note_id)
+    }
+
+    pub fn toggle_open_task(
+        &self,
+        note_id: &str,
+        ordinal: usize,
+        expected_open_count: usize,
+        expected_content_hash: &str,
+    ) -> AppResult<Note> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = read_note_for_edit(&tx, note_id, Some(expected_content_hash))?;
+        let updated_md = toggle_open_task_at(&current.content_md, ordinal, expected_open_count)
+            .ok_or(AppError::NoteEditConflict)?;
+        let new_hash = compute_content_hash(&updated_md);
+        let now = now_ms();
+        Self::persist_note_content(&tx, note_id, &updated_md, &new_hash, now)?;
+        maybe_insert_revision(&tx, note_id, &updated_md, &new_hash, now, false)?;
+        let note = read_note_inner(&tx, note_id)?;
+        tx.commit()?;
+        Ok(note)
+    }
+
+    pub fn check_note_links(
+        &self,
+        note_ids: &[String],
+    ) -> AppResult<std::collections::HashMap<String, String>> {
+        use rusqlite::params_from_iter;
+        let mut statuses = std::collections::HashMap::new();
+        if note_ids.is_empty() {
+            return Ok(statuses);
+        }
+        let mut unique: Vec<String> = note_ids.to_vec();
+        unique.sort();
+        unique.dedup();
+        for id in &unique {
+            statuses.insert(id.clone(), "missing".to_string());
+        }
+        let conn = self.read_conn();
+        for chunk in unique.chunks(400) {
+            let slots = vec!["?"; chunk.len()].join(",");
+            let mut stmt = conn.prepare(&format!(
+                "SELECT id, deleted_at IS NOT NULL FROM notes WHERE id IN ({slots})"
+            ))?;
+            let mut rows = stmt.query(params_from_iter(chunk))?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let trashed: bool = row.get(1)?;
+                statuses.insert(id, if trashed { "trashed" } else { "active" }.to_string());
+            }
+        }
+        Ok(statuses)
     }
 
     #[cfg(test)]
@@ -501,12 +640,13 @@ impl Database {
 
         sync_note_tags(tx, note_id, &parsed.tags, now)?;
         sync_note_attachments(tx, note_id, &parsed.attachment_filenames)?;
+        sync_note_links(tx, note_id, content_md)?;
         upsert_fts(tx, note_id, &parsed.title, &parsed.plain_text, &parsed.tags)?;
         Ok(())
     }
 
     pub fn get_sidebar_counts(&self) -> AppResult<SidebarCounts> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn();
         Ok(conn.query_row(
             "SELECT count(*) FILTER (WHERE deleted_at IS NULL),
                     count(*) FILTER (WHERE deleted_at IS NULL AND is_pinned=1),
@@ -637,7 +777,7 @@ impl Database {
     }
 
     pub fn list_tags_with_counts(&self) -> AppResult<Vec<TagCount>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn();
         // Resolve each tag's ancestor paths once, even when thousands of notes share it.
         let mut paths = std::collections::HashMap::<i64, Vec<usize>>::new();
         let mut indices = std::collections::BTreeMap::<String, usize>::new();
@@ -743,7 +883,7 @@ impl Database {
     }
 
     pub fn revision_content(&self, note_id: &str, revision_id: i64) -> AppResult<String> {
-        Ok(self.conn.lock().unwrap().query_row(
+        Ok(self.read_conn().query_row(
             "SELECT content_md FROM note_revisions WHERE note_id=?1 AND id=?2",
             params![note_id, revision_id],
             |row| row.get(0),
@@ -751,7 +891,7 @@ impl Database {
     }
 
     pub fn revisions(&self, note_id: &str, include_body: bool) -> AppResult<Vec<NoteRevision>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT id, note_id, CASE WHEN ?2 THEN content_md ELSE '' END, content_hash, created_at
              FROM note_revisions
@@ -814,7 +954,7 @@ impl Database {
         &self,
         mut visit: impl FnMut(Note) -> AppResult<()>,
     ) -> AppResult<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT id FROM notes WHERE deleted_at IS NULL ORDER BY created_at DESC,id DESC",
         )?;
@@ -1139,5 +1279,104 @@ mod capture_tests {
         assert_eq!(db.rename_tag("声音", "录音").unwrap(), 2);
         assert_eq!(db.get_note(&trash.id).unwrap().content_md, trash.content_md);
         assert!(db.rename_tag("录音", "bad tag").is_err());
+    }
+
+    #[test]
+    fn note_links_backfill_check_status_and_inline_task_toggle() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path().join("live")).unwrap();
+        let target = db.create_note("target").unwrap();
+        let trashed = db.create_note("trashed").unwrap();
+        db.soft_delete_note(&trashed.id).unwrap();
+        let missing = Uuid::new_v4().to_string();
+
+        let src = db
+            .create_note(&format!(
+                "[ok](./note-{}.md) [old](./note-{}.md) [gone](./note-{}.md)\n- [ ] first\n- [ ] second",
+                target.id, trashed.id, missing
+            ))
+            .unwrap();
+
+        let statuses = db
+            .check_note_links(&[target.id.clone(), trashed.id.clone(), missing.clone()])
+            .unwrap();
+        assert_eq!(statuses[&target.id], "active");
+        assert_eq!(statuses[&trashed.id], "trashed");
+        assert_eq!(statuses[&missing], "missing");
+
+        // Verify backfill works on pre-existing notes without touching timestamps
+        db.conn.lock().unwrap().execute("DELETE FROM note_links", []).unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM app_settings WHERE key='note_links_v1'", [])
+            .unwrap();
+        db.backfill_note_links().unwrap();
+        let count: i64 = db
+            .read_conn()
+            .query_row(
+                "SELECT count(*) FROM note_links WHERE source_id = ?1",
+                [&src.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(db.get_note(&src.id).unwrap().content_hash, src.content_hash);
+
+        // Stale hash or wrong count conflicts
+        assert!(db.toggle_open_task(&src.id, 0, 2, "stale").is_err());
+        assert!(db.toggle_open_task(&src.id, 0, 1, &src.content_hash).is_err());
+
+        // Valid inline task toggle updates counts and content
+        let updated = db.toggle_open_task(&src.id, 0, 2, &src.content_hash).unwrap();
+        assert_eq!((updated.todo_total, updated.todo_done), (2, 1));
+        assert!(updated.content_md.contains("- [x] first\n- [ ] second"));
+    }
+
+    #[test]
+    fn workspace_prefs_roundtrip_persists_in_sqlite() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path().join("live")).unwrap();
+        db.save_templates(&[crate::models::UserTemplate {
+            name: "Daily".into(),
+            body: "## {{date}}".into(),
+        }])
+        .unwrap();
+        db.save_saved_filters(&[crate::models::SavedFilter {
+            name: "Recent work".into(),
+            view: "all".into(),
+            selected_tag: Some("work".into()),
+            sort_by: "updated".into(),
+            search_query: "".into(),
+            days: 7,
+        }])
+        .unwrap();
+        db.save_folded_headings("n1", &[0, 2]).unwrap();
+        db.save_auto_backup_config(&crate::models::AutoBackupConfig {
+            parent: "/tmp/backups".into(),
+            days: 1,
+            keep_count: 3,
+            last: 123,
+        })
+        .unwrap();
+        db.save_pinned_window_state(
+            "n1",
+            &crate::models::PinnedWindowState {
+                x: 100,
+                y: 200,
+                width: 360,
+                height: 420,
+                opacity: 85,
+            },
+        )
+        .unwrap();
+
+        let prefs = db.get_workspace_prefs().unwrap();
+        assert_eq!(prefs.templates.len(), 1);
+        assert_eq!(prefs.saved_filters.len(), 1);
+        assert_eq!(prefs.folded_headings["n1"], vec![0, 2]);
+        assert_eq!(prefs.auto_backup.keep_count, 3);
+        assert_eq!(prefs.pinned_windows["n1"].opacity, 85);
+        assert_eq!(prefs.pinned_windows["_last"].width, 360);
     }
 }

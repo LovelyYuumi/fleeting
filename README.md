@@ -1,6 +1,6 @@
 # Fleeting (闪念)
 
-![Version](https://img.shields.io/badge/version-v0.3.1-c85a32?style=flat-square)
+![Version](https://img.shields.io/badge/version-v0.4.0-c85a32?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-6b645b?style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-23201c?style=flat-square)
 
@@ -89,13 +89,14 @@ Open the theme icon at the bottom left, or go to **Settings → Appearance & Typ
 
 ### Writing, navigation and backups
 
-- Type `/` on a blank line for callouts, tables and code blocks. Select text to highlight it, or open an image to recognize Chinese and English offline. Press `Cmd/Ctrl + Shift + F` to find text in the current note.
-- Open note navigation for backlinks and tasks. Toggle note details to keep the outline, history or metadata alongside the editor while you write.
-- Quick Capture can create a note or append to today’s note or a recent note. The destination and code language menus match your theme. Use arrow keys to navigate, Enter to confirm and Esc to cancel.
+- Type `/` on a blank line for callouts, tables and code blocks, or type `[[` to link another note. Select text to highlight it, or open an image for native offline OCR via macOS Vision / Windows `Windows.Media.Ocr`. Press `Cmd/Ctrl + Shift + F` to find text in the current note.
+- Use **Saved Filters** in the left sidebar and toggle **By Note / By Task** in the Tasks view to check off open tasks inline. Toggle the Right Inspector to browse **Outline & Callouts**, **History** (with unified line-by-line diff), and **Info** (including indexed backlinks).
+- Quick Capture can create a note or append to today’s note or a recent note, remembers your position near the cursor monitor, gently auto-sizes as you write, and restores focus to the previous app on macOS.
+- The destination and code language menus match your theme. Use arrow keys to navigate, Enter to confirm and Esc to cancel.
 
 - A blank note is created on first input. Use **Untagged** to find uncategorized notes. In Quick Capture, press Esc or click × to hide and keep your draft. If tag suggestions are open, Esc dismisses them first. Use Cmd/Ctrl + Enter to save a note and hide, or choose **Save and keep writing** to open it in the workspace.
-- Filter the list without losing the current document. Load more notes in pages of 60. Select a timestamp in History to inspect a snapshot and its changed range.
-- In Settings, choose **Create backup** and select a destination. Automatic backups are off by default. Choose a daily or weekly schedule and a folder to enable them. Keep the entire unencrypted Fleeting-Backup folder private. It includes history, trash, drafts, preferences and referenced images.
+- Filter the list without losing the current document. Load more notes in pages of 60. Right-click note cards or tags for quick actions, and find recent notes in the empty Command Palette (`Cmd/Ctrl + K`).
+- In Settings, choose **Create backup** and select a destination. Automatic backups are off by default; choose a schedule, folder, and retention count (manual backups are untouched). Keep the entire unencrypted Fleeting-Backup folder private—it includes history, trash, drafts, preferences and referenced images. You can also preview and clean up orphaned image attachments in Settings.
 - **Verify and restore a copy** checks the database and images and writes a new Fleeting-Restored folder. Only use trusted backups. Recovery leaves the current library untouched and does not automatically switch libraries. Markdown archives remain available for interchange.
 
 ### In-app updates

@@ -1,9 +1,11 @@
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
+import { EditorState } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
-import { annotations, findRanges, markBlock, Reading } from "./reading";
-import { MarkdownImage, fillTemplate, pastedTable, richFormats, slashQuery, webLink } from "./formatting";
+import { annotations, findRanges, headingIndicesFromPositions, headingPositionsFromIndices, markBlock, Reading, updateReading } from "./reading";
+import { MarkdownImage, fillTemplate, pastedTable, slashQuery, webLink } from "./formatting";
+import { richFormats } from "./richExtensions";
 
 function openDoc(text: string) {
   return new Editor({ element: null, extensions: [StarterKit.configure({ codeBlock: false }), ...richFormats, Reading, MarkdownImage, Markdown],
@@ -69,5 +71,35 @@ describe("portable writing tools", () => {
     expect(slashQuery("/usr/bin")).toBeUndefined();
     expect(slashQuery("https://")).toBeUndefined();
     expect(fillTemplate("{{date}} {{time}}", new Date(2026, 0, 2, 3, 4))).toBe("2026-01-02 03:04");
+  });
+
+  it("maps folded heading positions to stable ordinals and back", () => {
+    const ed = openDoc("# One\n\nBody\n\n## Two\n\nMore\n\n### Three");
+    const pos: number[] = [];
+    ed.state.doc.forEach((node, offset) => {
+      if (node.type.name === "heading") pos.push(offset);
+    });
+    const indices = headingIndicesFromPositions(ed.state.doc, [pos[0], pos[2]]);
+    expect(indices).toEqual([0, 2]);
+    expect(headingPositionsFromIndices(ed.state.doc, indices)).toEqual([pos[0], pos[2]]);
+  });
+
+  it("isolates undo history when switching documents via EditorState.create", () => {
+    const ed = openDoc("Note A");
+    ed.view.dispatch(ed.state.tr.insertText(" edit", ed.state.doc.content.size - 1));
+    expect(ed.state.doc.textContent).toBe("Note A edit");
+
+    const nextDoc = ed.schema.nodeFromJSON(ed.markdown!.parse("Note B"));
+    const freshState = EditorState.create({
+      doc: nextDoc,
+      schema: ed.state.schema,
+      plugins: ed.state.plugins,
+    });
+    ed.view.updateState(freshState);
+    updateReading(ed, { folded: [], term: "", index: 0 });
+
+    expect(ed.state.doc.textContent).toBe("Note B");
+    expect(ed.commands.undo()).toBe(false);
+    expect(ed.state.doc.textContent).toBe("Note B");
   });
 });

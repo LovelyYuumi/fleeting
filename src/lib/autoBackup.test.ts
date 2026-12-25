@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { backupDue, backupRunner } from "./autoBackup";
 
 const day = 86_400_000;
-const schedule = { days: 1, last: day, parent: "/backups" };
+const schedule = { days: 1, last: day, keepCount: 5, parent: "/backups" };
 
 it("requires explicit opt-in and catches up after a missed interval", () => {
   expect(backupDue({ ...schedule, parent: "" }, day * 3)).toBe(false);
@@ -24,4 +24,5 @@ it("does not overlap manual and scheduled jobs, or mark a failure as a success",
   expect(saved!.last).toBeGreaterThan(day);
   expect(await run(saved!)).toBeUndefined();
   expect(write).toHaveBeenCalledTimes(2);
+  expect(write).toHaveBeenNthCalledWith(2, "/backups", true, 5);
 });

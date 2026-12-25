@@ -1,7 +1,7 @@
 {
   "name": "fleeting",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.4.0",
   "packageManager": "pnpm@12.23.0",
   "description": "Fleeting (闪念) — Fast, warm, open-source cross-platform quick-capture & lightweight Markdown notes app",
   "type": "module",
@@ -19,8 +19,6 @@
     "@tauri-apps/plugin-autostart": "^2.7.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-global-shortcut": "^2.4.1",
-    "@tesseract.js-data/chi_sim": "^1.0.0",
-    "@tesseract.js-data/eng": "^1.0.0",
     "@tiptap/core": "^3.35.2",
     "@tiptap/extension-bold": "^3.35.2",
     "@tiptap/extension-code-block-lowlight": "3.35.2",
@@ -39,8 +37,6 @@
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "tesseract.js": "^6.0.1",
-    "tesseract.js-core": "^6.1.2",
     "zustand": "^5.0.5"
   },
   "devDependencies": {

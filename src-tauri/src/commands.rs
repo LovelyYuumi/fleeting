@@ -1,11 +1,15 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AppInfo, AppSettings, AttachmentInfo, ExportResult, ImportResult, Note, NoteCursor, NoteFilter,
-    NoteRevision, NoteSummary, NotesChangedEvent, SearchResult, SidebarCounts, TagCount,
+    AppInfo, AppSettings, AttachmentInfo, AutoBackupConfig, ExportResult, ImportResult, Note,
+    NoteCursor, NoteFilter, NoteRevision, NoteSummary, NotesChangedEvent, OrphanAttachmentReport,
+    PinnedWindowState, SavedFilter, SearchResult, SidebarCounts, TagCount, UserTemplate,
+    WorkspacePrefs,
 };
 use crate::windows;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 
@@ -232,10 +236,168 @@ pub fn restore_note_revision(
 #[tauri::command]
 pub fn save_image_attachment(
     db: State<'_, Database>,
-    bytes: Vec<u8>,
-    mime_type: String,
+    request: Request<'_>,
 ) -> AppResult<AttachmentInfo> {
-    db.save_image_attachment(&bytes, &mime_type)
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(AppError::InvalidInput("Expected raw image bytes".into()));
+    };
+    let mime_type = request
+        .headers()
+        .get("x-mime-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/png");
+    db.save_image_attachment(bytes, mime_type)
+}
+
+#[tauri::command]
+pub fn scan_orphan_attachments(db: State<'_, Database>) -> AppResult<OrphanAttachmentReport> {
+    db.scan_orphan_attachments()
+}
+
+#[tauri::command]
+pub async fn cleanup_orphan_attachments(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> AppResult<OrphanAttachmentReport> {
+    if window.label() != "main" {
+        return Err(AppError::InvalidInput("Main window required".into()));
+    }
+    let barrier = crate::updater::SaveBarrier::begin(&app)
+        .await
+        .map_err(|e| AppError::Runtime(e.into()))?;
+    barrier
+        .wait()
+        .await
+        .map_err(|e| AppError::Runtime(e.into()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _barrier = barrier;
+        app.state::<Database>().cleanup_orphan_attachments()
+    })
+    .await
+    .map_err(|e| AppError::Runtime(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn toggle_open_task(
+    app: AppHandle,
+    window: WebviewWindow,
+    db: State<'_, Database>,
+    note_id: String,
+    ordinal: usize,
+    expected_open_count: usize,
+    expected_content_hash: String,
+) -> AppResult<Note> {
+    let note = db.toggle_open_task(
+        &note_id,
+        ordinal,
+        expected_open_count,
+        &expected_content_hash,
+    )?;
+    emit_notes_changed(&app, "updated", Some(note.id.clone()), Some(window.label()));
+    Ok(note)
+}
+
+#[tauri::command]
+pub fn check_note_links(
+    db: State<'_, Database>,
+    note_ids: Vec<String>,
+) -> AppResult<HashMap<String, String>> {
+    db.check_note_links(&note_ids)
+}
+
+#[tauri::command]
+pub fn get_workspace_prefs(db: State<'_, Database>) -> AppResult<WorkspacePrefs> {
+    db.get_workspace_prefs()
+}
+
+#[tauri::command]
+pub fn save_templates(
+    app: AppHandle,
+    db: State<'_, Database>,
+    templates: Vec<UserTemplate>,
+) -> AppResult<()> {
+    db.save_templates(&templates)?;
+    let _ = app.emit("fleeting://workspace-prefs-changed", "templates");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_saved_filters(
+    app: AppHandle,
+    db: State<'_, Database>,
+    filters: Vec<SavedFilter>,
+) -> AppResult<()> {
+    db.save_saved_filters(&filters)?;
+    let _ = app.emit("fleeting://workspace-prefs-changed", "saved_filters");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_folded_headings(
+    db: State<'_, Database>,
+    note_id: String,
+    headings: Vec<usize>,
+) -> AppResult<()> {
+    db.save_folded_headings(&note_id, &headings)
+}
+
+#[tauri::command]
+pub fn save_auto_backup_config(
+    app: AppHandle,
+    db: State<'_, Database>,
+    config: AutoBackupConfig,
+) -> AppResult<()> {
+    db.save_auto_backup_config(&config)?;
+    let _ = app.emit("fleeting://workspace-prefs-changed", "auto_backup");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_pinned_window_state(
+    db: State<'_, Database>,
+    note_id: String,
+    state: PinnedWindowState,
+) -> AppResult<()> {
+    db.save_pinned_window_state(&note_id, &state)
+}
+
+pub fn validate_external_url(raw: &str) -> AppResult<String> {
+    if raw.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput("Invalid URL".into()));
+    }
+    let parsed = reqwest::Url::parse(raw.trim())
+        .map_err(|_| AppError::InvalidInput("Invalid URL".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https" | "mailto") {
+        return Err(AppError::InvalidInput("Unsupported URL scheme".into()));
+    }
+    Ok(parsed.to_string())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> AppResult<()> {
+    let safe_url = validate_external_url(&url)?;
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &safe_url])
+            .spawn()
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -322,43 +484,48 @@ pub struct NoteReference {
 }
 
 fn references(db: &Database, target: Option<String>, offset: u32) -> AppResult<Vec<NoteReference>> {
-    let conn = db.conn.lock().unwrap();
-    let mut stmt = conn.prepare(
-        "SELECT id,title,content_hash,content_md FROM notes WHERE deleted_at IS NULL AND
-         ((?1 IS NULL AND todo_total>todo_done) OR (?1 IS NOT NULL AND id<>?1 AND instr(content_md,'](./note-' || ?1 || '.md)')>0))
-         ORDER BY updated_at DESC,id DESC")?;
-    let mut rows = stmt.query([&target])?;
-    let mut remaining = offset;
-    let mut result = Vec::new();
-    while let Some(row) = rows.next()? {
-        let content = row.get::<_, String>(3)?;
-        if target.as_ref().is_some_and(|id| {
-            !crate::parser::note_links(&content)
-                .iter()
-                .any(|r| &content[r.clone()] == id)
-        }) {
-            continue;
-        }
-        if remaining > 0 {
-            remaining -= 1;
-            continue;
-        }
-        let tasks = if target.is_none() {
-            crate::parser::open_tasks(&content)
-        } else {
-            Vec::new()
-        };
-        result.push(NoteReference {
-            id: row.get(0)?,
-            title: row.get(1)?,
-            hash: row.get(2)?,
-            tasks,
-        });
-        if result.len() == 51 {
-            break;
-        }
+    let conn = db.read_conn();
+    if let Some(target_id) = target {
+        let mut stmt = conn.prepare(
+            "SELECT n.id, n.title, n.content_hash
+             FROM note_links nl
+             INNER JOIN notes n ON n.id = nl.source_id
+             WHERE nl.target_id = ?1 AND n.deleted_at IS NULL AND n.id <> ?1
+             ORDER BY n.updated_at DESC, n.id DESC
+             LIMIT 51 OFFSET ?2",
+        )?;
+        let rows = stmt
+            .query_map(rusqlite::params![target_id, offset], |row| {
+                Ok(NoteReference {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    hash: row.get(2)?,
+                    tasks: Vec::new(),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(rows);
     }
-    Ok(result)
+
+    let mut stmt = conn.prepare(
+        "SELECT id, title, content_hash, content_md
+         FROM notes
+         WHERE deleted_at IS NULL AND todo_total > todo_done
+         ORDER BY updated_at DESC, id DESC
+         LIMIT 51 OFFSET ?1",
+    )?;
+    let rows = stmt
+        .query_map(rusqlite::params![offset], |row| {
+            let content: String = row.get(3)?;
+            Ok(NoteReference {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                hash: row.get(2)?,
+                tasks: crate::parser::open_tasks(&content),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -388,6 +555,16 @@ mod reference_tests {
         db.soft_delete_note(&source.id).unwrap();
         assert!(references(&db, None, 0).unwrap().is_empty());
         assert!(references(&db, Some(target.id), 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn external_url_validation_allows_only_safe_schemes() {
+        assert!(validate_external_url("https://example.com/a?b=1").is_ok());
+        assert!(validate_external_url("http://localhost:8080").is_ok());
+        assert!(validate_external_url("mailto:hi@example.com").is_ok());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("https://example.com/\nfoo").is_err());
     }
 }
 
@@ -442,8 +619,22 @@ pub fn toggle_quick_capture(app: AppHandle) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn hide_quick_capture(app: AppHandle) -> AppResult<()> {
-    windows::hide_quick_capture(&app)
+pub async fn recognize_attachment_ocr(
+    app: AppHandle,
+    filename: String,
+) -> AppResult<crate::models::OcrResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = app.state::<Database>().get_attachment_file_path(&filename)?;
+        let bytes = std::fs::read(path)?;
+        crate::ocr::recognize_image_bytes(&bytes)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn hide_quick_capture(app: AppHandle, restore_focus: Option<bool>) -> AppResult<()> {
+    windows::hide_quick_capture(&app, restore_focus.unwrap_or(true))
 }
 
 #[tauri::command]

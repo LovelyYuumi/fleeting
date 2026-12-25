@@ -126,3 +126,40 @@
   --shadow-float: 0 16px 44px -8px rgb(16 2 9 / 70%);
   --scrollbar-thumb: #b88a99;
 }
+
+/* Atmosphere-tuned callout & syntax highlighting palettes */
+:root[data-fleeting-theme="prism"] {
+  & .tone-key { --tone: #f4d37a; }
+  & .tone-decision { --tone: #86f0db; }
+  & .tone-warning { --tone: #ffa6bc; }
+  & .tone-question { --tone: #98d8ff; }
+  & .hljs-string, & .hljs-attr, & .hljs-title { color: #86f0db; }
+  & .hljs-built_in, & .hljs-number, & .hljs-type { color: #9ad7ff; }
+}
+
+:root[data-fleeting-theme="sakura"] {
+  & .tone-key { --tone: #8b5a0a; }
+  & .tone-decision { --tone: #1d6456; }
+  & .tone-warning { --tone: #992a4c; }
+  & .tone-question { --tone: #494885; }
+  & .hljs-string, & .hljs-attr, & .hljs-title { color: #206053; }
+  & .hljs-built_in, & .hljs-number, & .hljs-type { color: #5b4390; }
+}
+
+:root[data-fleeting-theme="sonar"] {
+  & .tone-key { --tone: #f5d882; }
+  & .tone-decision { --tone: #7ef2d9; }
+  & .tone-warning { --tone: #ffb0b8; }
+  & .tone-question { --tone: #97d9ff; }
+  & .hljs-string, & .hljs-attr, & .hljs-title { color: #99f3c9; }
+  & .hljs-built_in, & .hljs-number, & .hljs-type { color: #9bd6ff; }
+}
+
+:root[data-fleeting-theme="eclipse"] {
+  & .tone-key { --tone: #f8d288; }
+  & .tone-decision { --tone: #97e4c7; }
+  & .tone-warning { --tone: #ff9c92; }
+  & .tone-question { --tone: #c7c4ff; }
+  & .hljs-string, & .hljs-attr, & .hljs-title { color: #9ee5c9; }
+  & .hljs-built_in, & .hljs-number, & .hljs-type { color: #ffd1a6; }
+}

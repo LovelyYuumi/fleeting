@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDownUp,
   CheckSquare,
@@ -11,9 +11,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { ContextMenu, type ContextMenuItem } from "@/components/common/ContextMenu";
+import { api, isTauriRuntime } from "@/lib/tauri";
 import { formatAccelerator, formatRelativeTime } from "@/lib/platform";
 import { translate } from "@/i18n";
-import type { LanguageCode, NoteSummary, SmartView, SortBy } from "@/types";
+import type { LanguageCode, NoteSummary, Reference, SmartView, SortBy } from "@/types";
 
 interface NoteListProps {
   width: number;
@@ -30,7 +32,7 @@ interface NoteListProps {
   sortBy: SortBy;
   searchQuery: string;
   language: LanguageCode;
-  onSelectNote: (id: string) => void;
+  onSelectNote: (id: string, query?: string, task?: { ordinal: number; count: number; hash: string }) => void;
   onSelectTag: (tag: string) => void;
   onChangeSort: (sort: SortBy) => void;
   onChangeSearch: (query: string) => void;
@@ -42,6 +44,12 @@ interface NoteListProps {
   onRestore: (id: string) => void;
   onPermanentDelete: (id: string) => void;
   onEmptyTrash: () => void;
+  onToggleOpenTask?: (
+    noteId: string,
+    ordinal: number,
+    openCount: number,
+    hash: string,
+  ) => Promise<void>;
 }
 
 export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function NoteList(
@@ -66,16 +74,47 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
     onRestore,
     onPermanentDelete,
     onEmptyTrash,
+    onToggleOpenTask,
   },
   searchInputRef
 ) {
-  const t = (k: string) => translate(language, k);
+  const t = useCallback((k: string) => translate(language, k), [language]);
 
   const [input, setInput] = useState(searchQuery);
   const [composing, setComposing] = useState(false);
+  const [todoMode, setTodoMode] = useState<"notes" | "tasks">("notes");
+  const [taskGroups, setTaskGroups] = useState<Reference[]>([]);
+  const [taskOffset, setTaskOffset] = useState(0);
+  const [taskMore, setTaskMore] = useState(false);
+  const [taskLoading, setTaskLoading] = useState(false);
+  const [busyTaskKey, setBusyTaskKey] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; label: string; items: ContextMenuItem[] } | null>(null);
+
   const search = useRef(onChangeSearch);
   search.current = onChangeSearch;
   const pending = loadingResults || composing || input !== searchQuery;
+
+  const isTaskMode = view === "todos" && !selectedTag && todoMode === "tasks";
+
+  const loadTasks = useCallback(async (offset = 0) => {
+    if (!isTauriRuntime()) return;
+    setTaskLoading(true);
+    try {
+      const rows = await api.references(null, offset);
+      setTaskGroups(offset === 0 ? rows.slice(0, 50) : (prev) => [...prev, ...rows.slice(0, 50)]);
+      setTaskOffset(offset);
+      setTaskMore(rows.length > 50);
+    } catch {
+      // keep previous list visible
+    } finally {
+      setTaskLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isTaskMode) void loadTasks(0);
+  }, [isTaskMode, notes, loadTasks]);
+
   useEffect(() => setInput(searchQuery), [searchQuery]);
   useEffect(() => {
     if (composing || input === searchQuery) return;
@@ -85,6 +124,79 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
   useEffect(() => {
     if (selectedNoteId) document.getElementById("note-" + selectedNoteId)?.scrollIntoView({ block: "nearest" });
   }, [selectedNoteId]);
+
+  const handleToggleTask = async (row: Reference, ordinal: number) => {
+    const key = `${row.id}:${ordinal}`;
+    if (busyTaskKey || !isTauriRuntime()) return;
+    setBusyTaskKey(key);
+    try {
+      if (onToggleOpenTask) {
+        await onToggleOpenTask(row.id, ordinal, row.tasks.length, row.hash);
+      } else {
+        await api.toggleOpenTask(row.id, ordinal, row.tasks.length, row.hash);
+      }
+      await loadTasks(0);
+    } catch {
+      await loadTasks(0);
+    } finally {
+      setBusyTaskKey(null);
+    }
+  };
+
+  const openNoteContextMenu = (e: React.MouseEvent, note: NoteSummary) => {
+    e.preventDefault();
+    const isTrashed = note.deletedAt !== null;
+    const items: ContextMenuItem[] = isTrashed
+      ? [
+          {
+            id: "restore",
+            label: t("list.restore"),
+            icon: RotateCcw,
+            onSelect: () => onRestore(note.id),
+          },
+          {
+            id: "delete",
+            label: t("list.deletePermanently"),
+            icon: Trash2,
+            danger: true,
+            separator: true,
+            onSelect: () => onPermanentDelete(note.id),
+          },
+        ]
+      : [
+          {
+            id: "pin",
+            label: note.isPinned ? t("list.unpinFromTop") : t("list.pinToTop"),
+            icon: Pin,
+            shortcut: formatAccelerator("CmdOrCtrl+Shift+P"),
+            onSelect: () => onTogglePin(note.id),
+          },
+          {
+            id: "pinDesktop",
+            label: t("list.pinToDesktop"),
+            icon: ExternalLink,
+            shortcut: formatAccelerator("Alt+CmdOrCtrl+P"),
+            onSelect: () => onPinToDesktop(note.id),
+          },
+          {
+            id: "export",
+            label: t("list.exportMd"),
+            icon: Download,
+            shortcut: formatAccelerator("CmdOrCtrl+Shift+E"),
+            onSelect: () => onExportNote(note.id),
+          },
+          {
+            id: "trash",
+            label: t("list.moveToTrash"),
+            icon: Trash2,
+            danger: true,
+            separator: true,
+            shortcut: formatAccelerator("CmdOrCtrl+Backspace"),
+            onSelect: () => onSoftDelete(note.id),
+          },
+        ];
+    setMenu({ x: e.clientX, y: e.clientY, label: note.title || t("list.untitled"), items });
+  };
 
   const headerTitle = selectedTag
     ? `#${selectedTag}`
@@ -130,7 +242,9 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
               {headerTitle}
             </h2>
             <span className="text-[11.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-              {pending ? "…" : notes.length}{!pending && hasMore && "+"}
+              {isTaskMode
+                ? taskGroups.reduce((sum, g) => sum + g.tasks.length, 0) + (taskMore ? "+" : "")
+                : `${pending ? "…" : notes.length}${!pending && hasMore ? "+" : ""}`}
             </span>
           </div>
 
@@ -148,6 +262,25 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
                 {t("list.emptyTrashBtn")}
               </button>
             )
+          ) : view === "todos" && !selectedTag ? (
+            <div className="inline-flex rounded-md p-0.5" style={{ background: "var(--bg-hover)" }}>
+              {(["notes", "tasks"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={todoMode === mode}
+                  onClick={() => setTodoMode(mode)}
+                  className="rounded px-2 py-0.5 text-[11px] font-medium transition-colors"
+                  style={{
+                    background: todoMode === mode ? "var(--bg-elevated)" : "transparent",
+                    color: todoMode === mode ? "var(--text-primary)" : "var(--text-secondary)",
+                    boxShadow: todoMode === mode ? "var(--shadow-card)" : "none",
+                  }}
+                >
+                  {t(mode === "notes" ? "list.modeNotes" : "list.modeTasks")}
+                </button>
+              ))}
+            </div>
           ) : (
             <button
               type="button"
@@ -162,60 +295,130 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
           )}
         </div>
 
-        {/* Inline search input */}
-        <div
-          className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5"
-          style={{
-            background: "var(--bg-elevated)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <Search size={13} style={{ color: "var(--text-muted)" }} className="shrink-0" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={input}
-            aria-label={t("list.searchPlaceholder")}
-            onCompositionStart={() => setComposing(true)}
-            onCompositionEnd={() => setComposing(false)}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-              if (e.key === "Escape" && !e.repeat) {
-                e.preventDefault();
-                if (input) setInput("");
-                else onLeaveSearch();
-              }
-              if (e.key === "Enter" && !pending && !resultsError && notes[0]) onSelectNote(notes[0].id);
+        {/* Inline search input (hidden in grouped task mode) */}
+        {!isTaskMode && (
+          <div
+            className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5"
+            style={{
+              background: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
             }}
-            placeholder={t("list.searchPlaceholder")}
-            className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none placeholder:text-[var(--text-muted)]"
-            style={{ color: "var(--text-primary)" }}
-          />
-          {input ? (
-            <button
-              type="button"
-              aria-label={t("list.clear")}
-              onClick={(e) => {
-                e.currentTarget.parentElement?.querySelector("input")?.focus();
-                setInput("");
+          >
+            <Search size={13} style={{ color: "var(--text-muted)" }} className="shrink-0" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={input}
+              aria-label={t("list.searchPlaceholder")}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                if (e.key === "Escape" && !e.repeat) {
+                  e.preventDefault();
+                  if (input) setInput("");
+                  else onLeaveSearch();
+                }
+                if (e.key === "Enter" && !pending && !resultsError && notes[0]) onSelectNote(notes[0].id);
               }}
-              style={{ color: "var(--text-muted)" }}
-            >
-              <X size={13} />
-            </button>
-          ) : (
-            <span className="kbd-pill text-[10px] opacity-70">
-              {formatAccelerator("CmdOrCtrl+F")}
-            </span>
-          )}
-        </div>
+              placeholder={t("list.searchPlaceholder")}
+              className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none placeholder:text-[var(--text-muted)]"
+              style={{ color: "var(--text-primary)" }}
+            />
+            {input ? (
+              <button
+                type="button"
+                aria-label={t("list.clear")}
+                onClick={(e) => {
+                  e.currentTarget.parentElement?.querySelector("input")?.focus();
+                  setInput("");
+                }}
+                style={{ color: "var(--text-muted)" }}
+              >
+                <X size={13} />
+              </button>
+            ) : (
+              <span className="kbd-pill text-[10px] opacity-70">
+                {formatAccelerator("CmdOrCtrl+F")}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Note Cards */}
-      <div data-note-scroll key={JSON.stringify([view, selectedTag, searchQuery, sortBy])}
-        className="fleeting-scroll flex-1 overflow-y-auto p-2">
-        {pending ? (
+      {/* Note Cards or Task Groups */}
+      <div
+        data-note-scroll
+        key={JSON.stringify([view, selectedTag, searchQuery, sortBy, todoMode])}
+        className="fleeting-scroll flex-1 overflow-y-auto p-2"
+      >
+        {isTaskMode ? (
+          taskLoading && taskGroups.length === 0 ? (
+            <p className="p-4 text-center text-sm" role="status">{t("list.searching")}</p>
+          ) : taskGroups.length === 0 ? (
+            <div className="flex h-48 flex-col items-center justify-center px-6 text-center">
+              <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                {t("list.noOpenTasks")}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {taskGroups.map((row) => (
+                <section key={row.id} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelectNote(row.id)}
+                    className="mb-1.5 flex w-full items-center gap-1.5 px-1 text-left text-[12px] font-semibold hover:text-[var(--accent)]"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    <CheckSquare size={12} style={{ color: "var(--accent)" }} className="shrink-0" />
+                    <span className="truncate">{row.title || t("list.untitled")}</span>
+                  </button>
+                  <div className="space-y-0.5">
+                    {row.tasks.map((task, ordinal) => {
+                      const taskKey = `${row.id}:${ordinal}`;
+                      return (
+                        <div
+                          key={taskKey}
+                          className="flex items-start gap-2 rounded-md px-1.5 py-1 hover:bg-[var(--bg-hover)]"
+                        >
+                          <button
+                            type="button"
+                            disabled={busyTaskKey !== null}
+                            aria-label={t("list.checkTask")}
+                            onClick={() => void handleToggleTask(row, ordinal)}
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded-[4px] border border-[var(--border-control)] transition-colors hover:border-[var(--accent)] disabled:opacity-40"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSelectNote(row.id, "", { ordinal, count: row.tasks.length, hash: row.hash })
+                            }
+                            className="min-w-0 flex-1 text-left text-[12.5px] leading-snug break-words"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
+                            {task || t("list.untitled")}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+              {taskMore && (
+                <button
+                  type="button"
+                  disabled={taskLoading}
+                  onClick={() => void loadTasks(taskOffset + 50)}
+                  className="w-full py-2 text-[12.5px] font-medium text-[var(--accent)] hover:underline"
+                >
+                  {taskLoading ? "…" : t("list.more")}
+                </button>
+              )}
+            </div>
+          )
+        ) : pending ? (
           <p className="p-4 text-center text-sm" role="status">{t("list.searching")}</p>
         ) : resultsError ? (
           <button className="w-full p-4 text-sm underline" onClick={onRetry}>{t("editor.retryLoad")}</button>
@@ -234,6 +437,7 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
               <div
                 key={note.id}
                 id={"note-" + note.id}
+                onContextMenu={(e) => openNoteContextMenu(e, note)}
                 className="note-row group relative rounded-md px-3 py-3"
                 data-selected={isSelected}
               >
@@ -387,13 +591,15 @@ export const NoteList = forwardRef<HTMLInputElement, NoteListProps>(function Not
             );
           })
         )}
-        {hasMore && !pending && !resultsError && (
+        {!isTaskMode && hasMore && !pending && !resultsError && (
           <button type="button" onClick={onLoadMore} disabled={loadingMore}
             className="w-full py-3 text-[13px] font-medium text-[var(--accent)] hover:underline">
             {loadingMore ? "…" : t("list.more")}
           </button>
         )}
       </div>
+
+      {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
     </section>
   );
 });

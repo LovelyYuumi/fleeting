@@ -3,11 +3,12 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { Extension, type Editor } from "@tiptap/core";
+import { Extension, type AnyExtension, type Editor } from "@tiptap/core";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Bold from "@tiptap/extension-bold";
@@ -15,12 +16,14 @@ import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Markdown } from "@tiptap/markdown";
+import { EditorState } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import {
   Bold as BoldIcon,
   CheckSquare,
   ClipboardCopy,
   Code2,
+  FileText,
   Hash,
   Heading2,
   ImagePlus,
@@ -45,12 +48,23 @@ import {
 import { ImageTools } from "./ImageTools";
 import { WritingTools } from "./WritingTools";
 import { FindBar } from "./FindBar";
-import { annotations, jumpTo, Reading, updateReading } from "./reading";
-import { MarkdownImage, pastedTable, richFormats, webLink } from "./formatting";
+import { LinkPopover } from "./LinkPopover";
+import { panelPosition } from "./writingPanel";
+import {
+  annotations,
+  headingIndicesFromPositions,
+  headingPositionsFromIndices,
+  jumpTo,
+  reading,
+  Reading,
+  updateReading,
+} from "./reading";
+import { MarkdownImage, pastedTable, webLink } from "./formatting";
 import { useModalDialog } from "@/lib/dialogDismiss";
+import { useSettingsStore } from "@/stores/useSettingsStore";
 import { formatAccelerator, isMac } from "@/lib/platform";
 import { translate } from "@/i18n";
-import type { LanguageCode, TagCount } from "@/types";
+import type { LanguageCode, SearchResult, TagCount } from "@/types";
 
 /**
  * Custom Bold extension that binds Mod-Shift-b instead of Mod-b,
@@ -96,8 +110,16 @@ export interface MarkdownEditorHandle {
 }
 
 interface MarkdownEditorProps {
-  /** Stable identifier (e.g. noteId or "quick") — changing it reloads content cleanly */
+  /** Stable identifier (e.g. noteId or editorVersion) — resets state cleanly without remounting */
   docKey: string;
+  /** Logical note ID used to persist per-note folded heading state */
+  noteId?: string | null;
+  /** Initial folded top-level heading ordinals for this note */
+  initialFoldedHeadings?: number[];
+  /** Called whenever the user toggles heading fold state */
+  onFoldedHeadingsChange?: (noteId: string, indices: number[]) => void;
+  /** Optional heavy workspace extensions (TableKit, syntax-highlighted CodeBlock) */
+  richExtensions?: AnyExtension[];
   /** External Markdown content; changes from external sync/revisions update editor */
   contentMd: string;
   placeholder: string;
@@ -111,10 +133,11 @@ interface MarkdownEditorProps {
   onDraft?: (read: () => string) => void;
   onSubmitShortcut?: () => void;
   onLink?: (id: string) => void;
+  onAnnotationsChange?: (items: ReturnType<typeof annotations>) => void;
   footerRight?: React.ReactNode;
 }
 
-interface TagSuggestionState {
+interface SuggestionState {
   active: boolean;
   query: string;
   from: number;
@@ -122,10 +145,16 @@ interface TagSuggestionState {
   selectedIndex: number;
 }
 
+const NOTE_LINK_UUID_RE = /\]\(\.\/note-([a-f0-9-]{36})\.md\)/gi;
+
 export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   function MarkdownEditor(
     {
       docKey,
+      noteId = null,
+      initialFoldedHeadings,
+      onFoldedHeadingsChange,
+      richExtensions,
       contentMd,
       placeholder,
       editable = true,
@@ -138,22 +167,32 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       onDraft,
       onSubmitShortcut,
       onLink,
+      onAnnotationsChange,
       footerRight,
     },
     ref
   ) {
     const t = useCallback((k: string) => translate(language, k), [language]);
-    const [find, setFind] = useState<{term?: string} | null>(null);
-    const [pen, setPen] = useState(() => {
-      try { return localStorage.getItem("fleeting.pen") === "true"; } catch { return false; }
-    });
-    useEffect(() => {
-      const sync = (e: StorageEvent) => { if (e.key === "fleeting.pen") setPen(e.newValue === "true"); };
-      window.addEventListener("storage", sync);
-      return () => window.removeEventListener("storage", sync);
-    }, []);
+    const hasRich = Boolean(richExtensions && richExtensions.length > 0);
+    const [find, setFind] = useState<{ term?: string } | null>(null);
+    const highlightBold = useSettingsStore((s) => s.settings.highlightBold);
+    const patchSettings = useSettingsStore((s) => s.patchSettings);
+
     const linkHandler = useRef(onLink);
     linkHandler.current = onLink;
+    const noteIdRef = useRef(noteId);
+    noteIdRef.current = noteId;
+    const foldedInitRef = useRef(initialFoldedHeadings);
+    foldedInitRef.current = initialFoldedHeadings;
+    const onFoldChangeRef = useRef(onFoldedHeadingsChange);
+    onFoldChangeRef.current = onFoldedHeadingsChange;
+    const onAnnotationsRef = useRef(onAnnotationsChange);
+    onAnnotationsRef.current = onAnnotationsChange;
+    const suppressingFoldEmit = useRef(false);
+    const initializedEditorRef = useRef<Editor | null>(null);
+    const appliedInitialFoldForRef = useRef<string | null>(null);
+    const userToggledFoldForRef = useRef<string | null>(null);
+
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const imagePickerOpen = useRef(false);
     const pendingImages = useRef(0);
@@ -163,6 +202,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const imagePos = useRef(0);
     const lightboxRef = useRef<HTMLDialogElement | null>(null);
     const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+    const [linkPopover, setLinkPopover] = useState<{ href: string; rect: DOMRect } | null>(null);
+    const [editLinkRequest, setEditLinkRequest] = useState(0);
     const [copyStatus, setCopyStatus] = useState<
       "editor.copyMarkdownSuccess" | "editor.copyMarkdownFailed" | null
     >(null);
@@ -207,13 +248,16 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     onChangeRef.current = onChange;
     onSubmitRef.current = onSubmitShortcut;
 
-    const [tagMenu, setTagMenu] = useState<TagSuggestionState>({
-      active: false,
-      query: "",
-      from: 0,
-      to: 0,
-      selectedIndex: 0,
+    const [tagMenu, setTagMenu] = useState<SuggestionState>({
+      active: false, query: "", from: 0, to: 0, selectedIndex: 0,
     });
+    const tagMenuRef = useRef<HTMLDivElement>(null);
+
+    const [wikiMenu, setWikiMenu] = useState<SuggestionState>({
+      active: false, query: "", from: 0, to: 0, selectedIndex: 0,
+    });
+    const [wikiResults, setWikiResults] = useState<SearchResult[]>([]);
+    const wikiMenuRef = useRef<HTMLDivElement>(null);
 
     const filteredTags = useMemo(() => {
       if (!tagMenu.active) return [];
@@ -243,7 +287,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       try {
         if (!file.size || file.size > 25 * 1024 * 1024) throw new Error("Image size");
         if (isTauriRuntime()) {
-          const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+          const bytes = new Uint8Array(await file.arrayBuffer());
           const info = await api.saveImageAttachment(bytes, file.type || "image/png");
           insert(resolveAssetUrl(info.assetUri));
         } else {
@@ -279,14 +323,14 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         StarterKit.configure({
           bold: false,
           heading: { levels: [1, 2, 3, 4] },
-          codeBlock: false,
+          codeBlock: hasRich ? false : undefined,
           link: {
             openOnClick: false,
             autolink: true,
           },
         }),
         Reading,
-        ...richFormats,
+        ...(richExtensions ?? []),
         FleetingBold,
         FleetingFormattingShortcuts,
         TaskList,
@@ -326,7 +370,6 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           },
         },
         handleKeyDown(_view, event) {
-          // Cmd/Ctrl + Enter submit (Quick Capture)
           if (!event.isComposing && !_view.composing && (event.metaKey || event.ctrlKey) && event.key === "Enter" && onSubmitRef.current) {
             event.preventDefault();
             onSubmitRef.current();
@@ -340,7 +383,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           if (ed && !ed.isActive("codeBlock")) {
             const href = webLink(text);
             if (!view.state.selection.empty && href) return ed.commands.setLink({ href });
-            if (!ed.isActive("table") && !event.clipboardData?.getData("text/html")) {
+            if (hasRich && !ed.isActive("table") && !event.clipboardData?.getData("text/html")) {
               const grid = pastedTable(text);
               if (grid) return ed.commands.insertContent(grid);
             }
@@ -370,11 +413,16 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           return true;
         },
       },
-      onTransaction({ transaction }) {
+      onTransaction({ transaction, editor: ed }) {
         for (const anchor of anchors.current) anchor.pos = transaction.mapping.map(anchor.pos, -1);
+        const foldMeta = transaction.getMeta(reading)?.folded;
+        if (!suppressingFoldEmit.current && foldMeta !== undefined && noteIdRef.current) {
+          userToggledFoldForRef.current = noteIdRef.current;
+          const indices = headingIndicesFromPositions(ed.state.doc, foldMeta);
+          onFoldChangeRef.current?.(noteIdRef.current, indices);
+        }
       },
       onUpdate({ editor: ed }) {
-        // Capture the immutable document now, serialize only the version that reaches a save.
         const doc = ed.state.doc;
         const manager = ed.markdown!;
         const read = () => dehydrateMarkdownAssets(manager.serialize(doc.toJSON()));
@@ -385,21 +433,29 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           lastEmittedMdRef.current = md;
           onChangeRef.current?.(md);
         }
+        onAnnotationsRef.current?.(annotations(doc));
+
+        const { from, $from } = ed.state.selection;
+        const inCode = ed.isActive("codeBlock") || $from.marks().some((m) => m.type.name === "code");
+        const textBefore = ed.state.doc.textBetween(Math.max(0, from - 48), from, "\n", "\0");
+
+        // Detect `[[query` for internal wikilink autocomplete
+        const wikiMatch = !inCode && !compact ? textBefore.match(/\[\[([^\[\]\n]{0,40})$/) : null;
+        if (wikiMatch) {
+          const query = wikiMatch[1];
+          const start = from - query.length - 2;
+          setWikiMenu({ active: true, query, from: start, to: from, selectedIndex: 0 });
+          setTagMenu((prev) => (prev.active ? { ...prev, active: false } : prev));
+          return;
+        }
+        setWikiMenu((prev) => (prev.active ? { ...prev, active: false } : prev));
 
         // Detect `#query` right before cursor for tag autocomplete
-        const { from } = ed.state.selection;
-        const textBefore = ed.state.doc.textBetween(Math.max(0, from - 40), from, "\n", "\0");
-        const match = textBefore.match(/(?:^|\s)#([A-Za-z0-9_\-\/\u4e00-\u9fff]*)$/);
-        if (match) {
-          const query = match[1];
+        const tagMatch = !inCode ? textBefore.match(/(?:^|\s)#([A-Za-z0-9_\-\/\u4e00-\u9fff]*)$/) : null;
+        if (tagMatch) {
+          const query = tagMatch[1];
           const hashStart = from - query.length - 1;
-          setTagMenu({
-            active: true,
-            query,
-            from: hashStart,
-            to: from,
-            selectedIndex: 0,
-          });
+          setTagMenu({ active: true, query, from: hashStart, to: from, selectedIndex: 0 });
         } else {
           setTagMenu((prev) => (prev.active ? { ...prev, active: false } : prev));
         }
@@ -409,39 +465,165 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     liveEditor.current = editor;
     const format = useEditorState({
       editor,
-      selector: ({ editor }) => editor && ({
-        selection: !editor.state.selection.empty,
-        heading: editor.isActive("heading", { level: 2 }),
-        bold: editor.isActive("bold"), italic: editor.isActive("italic"),
-        taskList: editor.isActive("taskList"), blockquote: editor.isActive("blockquote"),
-        codeBlock: editor.isActive("codeBlock"),
+      selector: ({ editor: ed }) => ed && ({
+        selection: !ed.state.selection.empty,
+        heading: ed.isActive("heading", { level: 2 }),
+        bold: ed.isActive("bold"),
+        italic: ed.isActive("italic"),
+        taskList: ed.isActive("taskList"),
+        blockquote: ed.isActive("blockquote"),
+        codeBlock: ed.isActive("codeBlock"),
       }),
     });
     const hasCopySelection = format?.selection;
 
-    // Update editable prop dynamically (e.g. Trash notes are read-only)
     useEffect(() => {
       if (editor && editor.isEditable !== editable) {
         editor.setEditable(editable, false);
       }
     }, [editor, editable]);
 
-    // Sync external content changes (note switch, revision restore, cross-window sync)
+    // Check internal link statuses for broken/trashed link styling
+    const refreshLinkStatuses = useCallback((ed: Editor, md: string) => {
+      if (!isTauriRuntime() || compact) return;
+      const ids = Array.from(
+        new Set(Array.from(md.matchAll(NOTE_LINK_UUID_RE), (m) => m[1])),
+      );
+      if (ids.length === 0) {
+        updateReading(ed, {
+          linkStatuses: {},
+          brokenLabel: t("write.brokenLink"),
+          trashedLabel: t("write.trashedLink"),
+        });
+        return;
+      }
+      void api.checkNoteLinks(ids).then((statuses) => {
+        if (!ed.isDestroyed) {
+          updateReading(ed, {
+            linkStatuses: statuses,
+            brokenLabel: t("write.brokenLink"),
+            trashedLabel: t("write.trashedLink"),
+          });
+        }
+      }).catch(() => {});
+    }, [compact, t]);
+
+    // Zero-remount document switching with isolated Undo history & persisted fold state
     useEffect(() => {
       if (!editor) return;
       const docChanged = lastDocKeyRef.current !== docKey;
       const externalChanged = contentMd !== lastEmittedMdRef.current;
 
-      if (docChanged || externalChanged) {
+      if (docChanged) {
         lastDocKeyRef.current = docKey;
+        lastEmittedMdRef.current = contentMd;
+        appliedInitialFoldForRef.current = null;
+        userToggledFoldForRef.current = null;
+        setFind(null);
+        setLinkPopover(null);
+        setTagMenu((prev) => (prev.active ? { ...prev, active: false } : prev));
+        setWikiMenu((prev) => (prev.active ? { ...prev, active: false } : prev));
+
+        const hydrated = hydrateMarkdownAssets(contentMd);
+        const parsedJson = editor.markdown!.parse(hydrated);
+        let nextDoc;
+        try {
+          nextDoc = editor.schema.nodeFromJSON(parsedJson);
+        } catch {
+          nextDoc = editor.schema.topNodeType.createAndFill()!;
+        }
+        const freshState = EditorState.create({
+          doc: nextDoc,
+          schema: editor.state.schema,
+          plugins: editor.state.plugins,
+        });
+        suppressingFoldEmit.current = true;
+        try {
+          editor.view.updateState(freshState);
+          const scroller = editor.view.dom.closest(".fleeting-editor");
+          if (scroller) scroller.scrollTop = 0;
+          const initIndices = foldedInitRef.current ?? [];
+          const folded = headingPositionsFromIndices(freshState.doc, initIndices);
+          if (noteIdRef.current && initIndices.length > 0) {
+            appliedInitialFoldForRef.current = noteIdRef.current;
+          }
+          updateReading(editor, {
+            folded,
+            term: "",
+            index: 0,
+            foldLabel: t("write.fold"),
+            summary: t("write.summary"),
+            brokenLabel: t("write.brokenLink"),
+            trashedLabel: t("write.trashedLink"),
+          });
+        } finally {
+          suppressingFoldEmit.current = false;
+        }
+        onAnnotationsRef.current?.(annotations(editor.state.doc));
+        refreshLinkStatuses(editor, contentMd);
+        if (autoFocus) editor.commands.focus("end");
+      } else if (externalChanged) {
         lastEmittedMdRef.current = contentMd;
         editor.commands.setContent(hydrateMarkdownAssets(contentMd), {
           contentType: "markdown",
           emitUpdate: false,
         });
-        setTagMenu((prev) => (prev.active ? { ...prev, active: false } : prev));
+        onAnnotationsRef.current?.(annotations(editor.state.doc));
+        refreshLinkStatuses(editor, contentMd);
       }
-    }, [editor, docKey, contentMd]);
+    }, [editor, docKey, contentMd, autoFocus, t, refreshLinkStatuses]);
+
+    // Initialize annotations & link status on first mount (when docKey & contentMd already match).
+    useEffect(() => {
+      if (!editor || initializedEditorRef.current === editor) return;
+      initializedEditorRef.current = editor;
+      onAnnotationsRef.current?.(annotations(editor.state.doc));
+      refreshLinkStatuses(editor, contentMd);
+    }, [editor, contentMd, refreshLinkStatuses]);
+
+    // Apply persisted folded headings once loaded asynchronously for the active note,
+    // without overwriting manual toggles made after opening.
+    useEffect(() => {
+      if (!editor || !noteId || !initialFoldedHeadings || initialFoldedHeadings.length === 0) return;
+      if (appliedInitialFoldForRef.current === noteId || userToggledFoldForRef.current === noteId) return;
+      appliedInitialFoldForRef.current = noteId;
+      const folded = headingPositionsFromIndices(editor.state.doc, initialFoldedHeadings);
+      if (folded.length === 0) return;
+      suppressingFoldEmit.current = true;
+      try {
+        updateReading(editor, {
+          folded,
+          foldLabel: t("write.fold"),
+          summary: t("write.summary"),
+          brokenLabel: t("write.brokenLink"),
+          trashedLabel: t("write.trashedLink"),
+        });
+      } finally {
+        suppressingFoldEmit.current = false;
+      }
+    }, [editor, noteId, initialFoldedHeadings, t]);
+
+    // Fetch wikilink note suggestions when `[[` menu is active
+    useEffect(() => {
+      if (!wikiMenu.active || !isTauriRuntime()) {
+        setWikiResults([]);
+        return;
+      }
+      let current = true;
+      const timer = window.setTimeout(() => {
+        const q = wikiMenu.query.trim();
+        const fetcher = q
+          ? api.searchNotes(q, 8)
+          : api.listNotes({ view: "all", sortBy: "updated" }).then((rows) => rows.slice(0, 8).map((n) => ({ ...n, score: 0 })));
+        void fetcher.then((rows) => {
+          if (current) setWikiResults(rows.filter((r) => r.id !== noteIdRef.current));
+        }).catch(() => {});
+      }, wikiMenu.query ? 80 : 0);
+      return () => {
+        current = false;
+        window.clearTimeout(timer);
+      };
+    }, [wikiMenu.active, wikiMenu.query]);
 
     const applyTagSuggestion = useCallback(
       (tagName: string) => {
@@ -456,32 +638,79 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           .run();
         setTagMenu((prev) => ({ ...prev, active: false }));
       },
-      [editor, tagMenu.from, tagMenu.to]
+      [editor, tagMenu.from, tagMenu.to],
     );
 
-    useEffect(() => {
-      if (tagMenu.active) editor?.view.dom.closest(".fleeting-editor")?.parentElement
-        ?.querySelector("[data-tag-menu] [data-current=true]")?.scrollIntoView({ block: "nearest" });
-    }, [editor, tagMenu.active, tagMenu.selectedIndex]);
+    const applyWikiSuggestion = useCallback(
+      (target: SearchResult) => {
+        if (!editor) return;
+        const label = target.title || t("list.untitled");
+        const href = `./note-${target.id}.md`;
+        editor
+          .chain()
+          .focus()
+          .command(({ tr }) => {
+            const node = editor.schema.text(label, [editor.schema.marks.link.create({ href })]);
+            tr.replaceWith(wikiMenu.from, wikiMenu.to, node);
+            return true;
+          })
+          .run();
+        setWikiMenu((prev) => ({ ...prev, active: false }));
+      },
+      [editor, wikiMenu.from, wikiMenu.to, t],
+    );
 
-    // Handle keyboard navigation when tag autocomplete popup is open
+    // Cursor-following positioning for #tag menu
+    useLayoutEffect(() => {
+      if (!tagMenu.active || filteredTags.length === 0 || !editor || !tagMenuRef.current) return;
+      const el = tagMenuRef.current;
+      const anchor = editor.view.coordsAtPos(tagMenu.from);
+      const rect = el.getBoundingClientRect();
+      const pos = panelPosition(
+        anchor,
+        anchor,
+        rect.width,
+        rect.height,
+        { width: window.innerWidth, height: window.innerHeight - 40 },
+        false,
+      );
+      el.style.left = `${pos.left}px`;
+      el.style.top = `${pos.top}px`;
+      el.style.maxHeight = `${pos.maxHeight}px`;
+      el.querySelector("[data-current=true]")?.scrollIntoView({ block: "nearest" });
+    }, [editor, tagMenu.active, tagMenu.from, tagMenu.selectedIndex, filteredTags.length]);
+
+    // Cursor-following positioning for [[ wikilink menu
+    useLayoutEffect(() => {
+      if (!wikiMenu.active || wikiResults.length === 0 || !editor || !wikiMenuRef.current) return;
+      const el = wikiMenuRef.current;
+      const anchor = editor.view.coordsAtPos(wikiMenu.from);
+      const rect = el.getBoundingClientRect();
+      const pos = panelPosition(
+        anchor,
+        anchor,
+        rect.width,
+        rect.height,
+        { width: window.innerWidth, height: window.innerHeight - 40 },
+        false,
+      );
+      el.style.left = `${pos.left}px`;
+      el.style.top = `${pos.top}px`;
+      el.style.maxHeight = `${pos.maxHeight}px`;
+      el.querySelector("[data-current=true]")?.scrollIntoView({ block: "nearest" });
+    }, [editor, wikiMenu.active, wikiMenu.from, wikiMenu.selectedIndex, wikiResults.length]);
+
+    // Keyboard navigation for #tag autocomplete
     useEffect(() => {
       if (!tagMenu.active || filteredTags.length === 0) return;
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.isComposing || e.keyCode === 229 || editor?.view.composing || !editor?.isFocused || document.querySelector("dialog[open]")) return;
         if (e.key === "ArrowDown") {
           e.preventDefault();
-          setTagMenu((prev) => ({
-            ...prev,
-            selectedIndex: (prev.selectedIndex + 1) % filteredTags.length,
-          }));
+          setTagMenu((prev) => ({ ...prev, selectedIndex: (prev.selectedIndex + 1) % filteredTags.length }));
         } else if (e.key === "ArrowUp") {
           e.preventDefault();
-          setTagMenu((prev) => ({
-            ...prev,
-            selectedIndex:
-              (prev.selectedIndex - 1 + filteredTags.length) % filteredTags.length,
-          }));
+          setTagMenu((prev) => ({ ...prev, selectedIndex: (prev.selectedIndex - 1 + filteredTags.length) % filteredTags.length }));
         } else if (e.key === "Tab" || (e.key === "Enter" && !e.metaKey && !e.ctrlKey)) {
           e.preventDefault();
           e.stopPropagation();
@@ -496,6 +725,61 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       window.addEventListener("keydown", onKeyDown, true);
       return () => window.removeEventListener("keydown", onKeyDown, true);
     }, [editor, tagMenu.active, tagMenu.selectedIndex, filteredTags, applyTagSuggestion]);
+
+    // Keyboard navigation for [[ wikilink autocomplete
+    useEffect(() => {
+      if (!wikiMenu.active) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.isComposing || e.keyCode === 229 || editor?.view.composing || !editor?.isFocused || document.querySelector("dialog[open]")) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setWikiMenu((prev) => ({ ...prev, active: false }));
+          return;
+        }
+        if (wikiResults.length === 0) return;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setWikiMenu((prev) => ({ ...prev, selectedIndex: (prev.selectedIndex + 1) % wikiResults.length }));
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setWikiMenu((prev) => ({ ...prev, selectedIndex: (prev.selectedIndex - 1 + wikiResults.length) % wikiResults.length }));
+        } else if (e.key === "Tab" || (e.key === "Enter" && !e.metaKey && !e.ctrlKey)) {
+          e.preventDefault();
+          e.stopPropagation();
+          const chosen = wikiResults[wikiMenu.selectedIndex];
+          if (chosen) applyWikiSuggestion(chosen);
+        }
+      };
+      window.addEventListener("keydown", onKeyDown, true);
+      return () => window.removeEventListener("keydown", onKeyDown, true);
+    }, [editor, wikiMenu.active, wikiMenu.selectedIndex, wikiResults, applyWikiSuggestion]);
+
+    // Dismiss #tag and [[ wikilink menus on outside pointerdown, scroll, or resize
+    useEffect(() => {
+      if (!tagMenu.active && !wikiMenu.active) return;
+      const closeMenus = () => {
+        setTagMenu((prev) => (prev.active ? { ...prev, active: false } : prev));
+        setWikiMenu((prev) => (prev.active ? { ...prev, active: false } : prev));
+      };
+      const isInsideMenus = (target: EventTarget | null) =>
+        target instanceof Node &&
+        (Boolean(tagMenuRef.current?.contains(target)) || Boolean(wikiMenuRef.current?.contains(target)));
+      const onPointerDown = (e: PointerEvent) => {
+        if (!isInsideMenus(e.target)) closeMenus();
+      };
+      const onScroll = (e: Event) => {
+        if (!isInsideMenus(e.target)) closeMenus();
+      };
+      window.addEventListener("pointerdown", onPointerDown, true);
+      window.addEventListener("scroll", onScroll, true);
+      window.addEventListener("resize", closeMenus);
+      return () => {
+        window.removeEventListener("pointerdown", onPointerDown, true);
+        window.removeEventListener("scroll", onScroll, true);
+        window.removeEventListener("resize", closeMenus);
+      };
+    }, [tagMenu.active, wikiMenu.active]);
 
     useImperativeHandle(
       ref,
@@ -523,7 +807,11 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         },
         restore(pos) {
           if (!editor || editor.isDestroyed) return;
-          editor.commands.setTextSelection({ from: pos.from, to: pos.to });
+          const max = editor.state.doc.content.size;
+          editor.commands.setTextSelection({
+            from: Math.max(0, Math.min(pos.from, max)),
+            to: Math.max(0, Math.min(pos.to, max)),
+          });
           const scroller = editor.view.dom.closest(".fleeting-editor");
           if (scroller) scroller.scrollTop = pos.scroll;
         },
@@ -557,7 +845,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           }
         },
       }),
-      [editor]
+      [editor],
     );
 
     const handlePickImage = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -569,22 +857,54 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       void insertUploadedImage(editor.view, file, file.name);
     };
 
+    const openLinkTarget = (href: string) => {
+      const id = href.match(/^\.\/note-([a-f0-9-]{36})\.md$/i)?.[1];
+      if (id) {
+        if (linkHandler.current) linkHandler.current(id);
+        else if (isTauriRuntime()) void api.openMainWindow(id);
+      } else if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
+        if (isTauriRuntime()) void api.openExternalUrl(href);
+        else window.open(href, "_blank", "noopener,noreferrer");
+      }
+    };
+
     return (
       <div className={`relative flex flex-col h-full min-h-0 ${compact ? "" : "workspace-editor"}`}>
         {find && editor && <FindBar request={find} editor={editor} t={t} onClose={() => setFind(null)} />}
         <div
-          data-pen={pen}
-          onClickCapture={e => {
+          data-pen={highlightBold}
+          onClickCapture={(e) => {
             if (!editor || !(e.target instanceof Element)) return;
             const target = e.target;
-            const id = target.closest("a")?.getAttribute("href")?.match(/^\.\/note-([a-f0-9-]{36})\.md$/i)?.[1];
-            if (id) {
-              e.preventDefault();
-              if (linkHandler.current) linkHandler.current(id);
-              else if (isTauriRuntime()) void api.openMainWindow(id);
-            } else if (target instanceof HTMLImageElement && target.parentNode) {
-              imagePos.current = editor.view.posAtDOM(target.parentNode,
-                Array.from(target.parentNode.childNodes).indexOf(target));
+            const anchor = target.closest("a");
+            if (anchor) {
+              const href = anchor.getAttribute("href") ?? "";
+              const id = href.match(/^\.\/note-([a-f0-9-]{36})\.md$/i)?.[1];
+              if (id) {
+                e.preventDefault();
+                setLinkPopover(null);
+                openLinkTarget(href);
+                return;
+              }
+              if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
+                e.preventDefault();
+                const modPressed = isMac() ? e.metaKey : e.ctrlKey;
+                if (modPressed || !editable) {
+                  setLinkPopover(null);
+                  openLinkTarget(href);
+                } else {
+                  setLinkPopover({ href, rect: anchor.getBoundingClientRect() });
+                }
+                return;
+              }
+            } else {
+              setLinkPopover(null);
+            }
+            if (target instanceof HTMLImageElement && target.parentNode) {
+              imagePos.current = editor.view.posAtDOM(
+                target.parentNode,
+                Array.from(target.parentNode.childNodes).indexOf(target),
+              );
               setLightboxSrc(target.getAttribute("src"));
             }
           }}
@@ -602,10 +922,14 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           </div>
         </div>
 
-        {/* Live #tag autocomplete popover */}
+        {/* Cursor-following #tag autocomplete popover */}
         {tagMenu.active && filteredTags.length > 0 && editable && (
           <div
-            data-tag-menu className="absolute left-6 bottom-12 z-30 w-60 max-h-[55vh] overflow-auto rounded-xl border p-1.5 shadow-lg"
+            ref={tagMenuRef}
+            role="combobox"
+            aria-expanded="true"
+            data-tag-menu
+            className="fixed z-40 w-60 max-h-[55vh] overflow-auto rounded-xl border p-1.5 shadow-lg"
             style={{
               background: "var(--bg-elevated)",
               borderColor: "var(--border-strong)",
@@ -620,14 +944,12 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
                 key={tag.name}
                 type="button"
                 data-current={idx === tagMenu.selectedIndex}
-                onMouseDown={e => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => applyTagSuggestion(tag.name)}
                 className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
                 style={{
-                  background:
-                    idx === tagMenu.selectedIndex ? "var(--accent-soft)" : "transparent",
-                  color:
-                    idx === tagMenu.selectedIndex ? "var(--accent)" : "var(--text-primary)",
+                  background: idx === tagMenu.selectedIndex ? "var(--accent-soft)" : "transparent",
+                  color: idx === tagMenu.selectedIndex ? "var(--accent)" : "var(--text-primary)",
                 }}
               >
                 <span className="truncate">#{tag.name}</span>
@@ -639,52 +961,138 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           </div>
         )}
 
+        {/* Cursor-following [[ wikilink autocomplete popover */}
+        {wikiMenu.active && wikiResults.length > 0 && editable && (
+          <div
+            ref={wikiMenuRef}
+            role="combobox"
+            aria-expanded="true"
+            data-wiki-menu
+            className="fixed z-40 w-72 max-h-[55vh] overflow-auto rounded-xl border p-1.5 shadow-lg"
+            style={{
+              background: "var(--bg-elevated)",
+              borderColor: "var(--border-strong)",
+              boxShadow: "var(--shadow-float)",
+            }}
+          >
+            <div className="px-2 py-1 text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
+              [[{wikiMenu.query || t("write.link")}]]
+            </div>
+            {wikiResults.map((row, idx) => (
+              <button
+                key={row.id}
+                type="button"
+                data-current={idx === wikiMenu.selectedIndex}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyWikiSuggestion(row)}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
+                style={{
+                  background: idx === wikiMenu.selectedIndex ? "var(--accent-soft)" : "transparent",
+                  color: idx === wikiMenu.selectedIndex ? "var(--accent)" : "var(--text-primary)",
+                }}
+              >
+                <FileText size={13} className="shrink-0 opacity-70" />
+                <span className="truncate">{row.title || t("list.untitled")}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {linkPopover && editor && (
+          <LinkPopover
+            href={linkPopover.href}
+            anchorRect={linkPopover.rect}
+            editable={editable}
+            t={t}
+            onOpen={() => {
+              const href = linkPopover.href;
+              setLinkPopover(null);
+              openLinkTarget(href);
+            }}
+            onCopy={() => {
+              void writeMarkdownToClipboard(linkPopover.href).then(() => showCopyStatus(true));
+              setLinkPopover(null);
+            }}
+            onEdit={() => {
+              setLinkPopover(null);
+              editor.chain().focus().extendMarkRange("link").run();
+              setEditLinkRequest((n) => n + 1);
+            }}
+            onUnlink={() => {
+              editor.chain().focus().extendMarkRange("link").unsetLink().run();
+              setLinkPopover(null);
+            }}
+            onClose={() => setLinkPopover(null)}
+          />
+        )}
+
         {uploading && <span role="status" className="px-4 py-2 text-xs">{t("editor.pending")}</span>}
-        {imageFailed && <button type="button" role="alert" className="px-4 py-2 text-xs text-[var(--danger)]"
-          onClick={() => setImageFailed(false)}>{t("editor.imageFailed")} · {t("common.close")}</button>}
+        {imageFailed && (
+          <button
+            type="button"
+            role="alert"
+            className="px-4 py-2 text-xs text-[var(--danger)]"
+            onClick={() => setImageFailed(false)}
+          >
+            {t("editor.imageFailed")} · {t("common.close")}
+          </button>
+        )}
+
         {/* Subtle bottom toolbar */}
         {showToolbar && (
           <div
-            data-compact={compact} className="writing-footer flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[12px]"
+            data-compact={compact}
+            className="writing-footer flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[12px]"
             style={{
               borderColor: "var(--border-subtle)",
               background: compact ? "var(--bg-elevated)" : "var(--bg-canvas)",
             }}
           >
             <div className="flex flex-wrap items-center gap-0.5">
-              {editor && <WritingTools editor={editor} t={t} language={language} compact={compact}
-                editable={editable} pen={pen} setPen={enabled => {
-                  setPen(enabled);
-                  try { localStorage.setItem("fleeting.pen", String(enabled)); } catch { /* Keep this window usable. */ }
-                }} find={() => setFind({})} copy={() => void copySelectedMarkdown(editor)} />}
+              {editor && (
+                <WritingTools
+                  editor={editor}
+                  t={t}
+                  language={language}
+                  compact={compact}
+                  editable={editable}
+                  pen={highlightBold}
+                  editLinkRequest={editLinkRequest}
+                  setPen={(enabled) => void patchSettings({ highlightBold: enabled })}
+                  find={() => setFind({})}
+                  copy={() => void copySelectedMarkdown(editor)}
+                />
+              )}
               {editable && (
                 <>
-                  {!compact && <>
-                  <ToolbarBtn
-                    title={t("tips.heading")}
-                    shortcut="CmdOrCtrl+2"
-                    active={format?.heading}
-                    onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
-                  >
-                    <Heading2 size={14} />
-                  </ToolbarBtn>
-                  <ToolbarBtn
-                    title={t("editor.bold")}
-                    shortcut="CmdOrCtrl+Shift+B"
-                    active={format?.bold}
-                    onClick={() => editor?.chain().focus().toggleBold().run()}
-                  >
-                    <BoldIcon size={14} />
-                  </ToolbarBtn>
-                  <ToolbarBtn
-                    title={t("editor.italic")}
-                    shortcut="CmdOrCtrl+I"
-                    active={format?.italic}
-                    onClick={() => editor?.chain().focus().toggleItalic().run()}
-                  >
-                    <Italic size={14} />
-                  </ToolbarBtn>
-                  </>}
+                  {!compact && (
+                    <>
+                      <ToolbarBtn
+                        title={t("tips.heading")}
+                        shortcut="CmdOrCtrl+2"
+                        active={format?.heading}
+                        onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
+                      >
+                        <Heading2 size={14} />
+                      </ToolbarBtn>
+                      <ToolbarBtn
+                        title={t("editor.bold")}
+                        shortcut="CmdOrCtrl+Shift+B"
+                        active={format?.bold}
+                        onClick={() => editor?.chain().focus().toggleBold().run()}
+                      >
+                        <BoldIcon size={14} />
+                      </ToolbarBtn>
+                      <ToolbarBtn
+                        title={t("editor.italic")}
+                        shortcut="CmdOrCtrl+I"
+                        active={format?.italic}
+                        onClick={() => editor?.chain().focus().toggleItalic().run()}
+                      >
+                        <Italic size={14} />
+                      </ToolbarBtn>
+                    </>
+                  )}
                   <ToolbarBtn
                     title={t("editor.taskList")}
                     shortcut="CmdOrCtrl+Shift+T"
@@ -693,23 +1101,25 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
                   >
                     <CheckSquare size={14} />
                   </ToolbarBtn>
-                  {!compact && <>
-                  <ToolbarBtn
-                    title={t("editor.quote")}
-                    active={format?.blockquote}
-                    onClick={() => editor?.chain().focus().toggleBlockquote().run()}
-                  >
-                    <Quote size={14} />
-                  </ToolbarBtn>
-                  <ToolbarBtn
-                    title={t("editor.codeBlock")}
-                    shortcut="Alt+CmdOrCtrl+C"
-                    active={format?.codeBlock}
-                    onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
-                  >
-                    <Code2 size={14} />
-                  </ToolbarBtn>
-                  </>}
+                  {!compact && (
+                    <>
+                      <ToolbarBtn
+                        title={t("editor.quote")}
+                        active={format?.blockquote}
+                        onClick={() => editor?.chain().focus().toggleBlockquote().run()}
+                      >
+                        <Quote size={14} />
+                      </ToolbarBtn>
+                      <ToolbarBtn
+                        title={t("editor.codeBlock")}
+                        shortcut="Alt+CmdOrCtrl+C"
+                        active={format?.codeBlock}
+                        onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
+                      >
+                        <Code2 size={14} />
+                      </ToolbarBtn>
+                    </>
+                  )}
                   <ToolbarBtn
                     title={t("editor.insertTag")}
                     onClick={() => editor?.chain().focus().insertContent("#").run()}
@@ -778,12 +1188,19 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           aria-label={t("editor.preview")}
           className="overflow-hidden"
         >
-          {lightboxSrc && editor && <ImageTools editor={editor} src={lightboxSrc} pos={imagePos.current} t={t}
-            close={() => setLightboxSrc(null)} />}
+          {lightboxSrc && editor && (
+            <ImageTools
+              editor={editor}
+              src={lightboxSrc}
+              pos={imagePos.current}
+              t={t}
+              close={() => setLightboxSrc(null)}
+            />
+          )}
         </dialog>
       </div>
     );
-  }
+  },
 );
 
 function ToolbarBtn({
@@ -803,11 +1220,11 @@ function ToolbarBtn({
     <button
       type="button"
       aria-label={title}
-      aria-pressed={active}
       data-shortcut={shortcut && formatAccelerator(shortcut)}
+      aria-pressed={active}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      className="flex h-7 w-7 items-center justify-center rounded-md transition-colors"
+      className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
       style={{
         background: active ? "var(--accent-soft)" : "transparent",
         color: active ? "var(--accent)" : "var(--text-secondary)",

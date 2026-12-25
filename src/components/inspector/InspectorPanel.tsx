@@ -1,18 +1,32 @@
-import { api } from "@/lib/tauri";
-import { useEffect, useMemo, useState } from "react";
-import { Clock, Hash, Info, ListTree, RotateCcw } from "lucide-react";
+import { api, isTauriRuntime } from "@/lib/tauri";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, ClipboardCopy, Clock, Hash, Info, ListTree, RotateCcw } from "lucide-react";
 import { inspectorWidth } from "@/lib/workspaceLayout";
 import { extractOutline } from "@/lib/outline";
+import { computeLineDiff } from "@/lib/lineDiff";
+import { blockNames, kinds, type Kind } from "@/components/editor/reading";
+import { writeMarkdownToClipboard } from "@/components/editor/clipboard";
 import { formatDateTime, formatRelativeTime } from "@/lib/platform";
 import { translate } from "@/i18n";
-import type { LanguageCode, Note, NoteRevision } from "@/types";
+import type { LanguageCode, Note, NoteRevision, Reference } from "@/types";
 
-type InspectorTab = "outline" | "revisions" | "info";
+type InspectorTab = "structure" | "revisions" | "info";
+
+export interface CalloutItem {
+  pos: number;
+  kind: Kind;
+  title: string;
+  text: string;
+}
 
 interface InspectorPanelProps {
   note: Note | null;
   language: LanguageCode;
+  callouts: CalloutItem[];
+  refreshNonce?: number;
   onJumpToHeading: (index: number) => void;
+  onJumpToPos: (pos: number) => void;
+  onOpenNote: (id: string) => void;
   onRestoreRevision: (revisionId: number) => void;
   onSelectTag: (tag: string) => void;
 }
@@ -20,13 +34,19 @@ interface InspectorPanelProps {
 export function InspectorPanel({
   note,
   language,
+  callouts,
+  refreshNonce = 0,
   onJumpToHeading,
+  onJumpToPos,
+  onOpenNote,
   onRestoreRevision,
   onSelectTag,
 }: InspectorPanelProps) {
-  const t = (k: string) => translate(language, k);
-  const [tab, setTab] = useState<InspectorTab>("outline");
+  const t = (k: string, vars?: Record<string, string | number>) => translate(language, k, vars);
+  const [tab, setTab] = useState<InspectorTab>("structure");
   const [previewRevId, setPreviewRevId] = useState<number | null>(null);
+  const [calloutKind, setCalloutKind] = useState<Kind | null>(null);
+  const [copiedMarks, setCopiedMarks] = useState(false);
 
   const [revisions, setRevisions] = useState<NoteRevision[]>([]);
   const [historyError, setHistoryError] = useState(false);
@@ -35,7 +55,7 @@ export function InspectorPanel({
     setPreviewRevId(null);
     setHistoryError(false);
     setRevisions([]);
-    if (tab === "revisions" && note) {
+    if (tab === "revisions" && note && isTauriRuntime()) {
       void api.listNoteRevisions(note.id).then((items) => {
         if (current) setRevisions(items);
       }).catch(() => { if (current) setHistoryError(true); });
@@ -43,23 +63,72 @@ export function InspectorPanel({
     return () => { current = false; };
   }, [tab, note?.id, note?.contentHash]);
 
-  const [preview, setPreview] = useState<{id: number; text: string | null} | null>(null);
+  const [backlinks, setBacklinks] = useState<Reference[]>([]);
+  const [backlinksOffset, setBacklinksOffset] = useState(0);
+  const [backlinksMore, setBacklinksMore] = useState(false);
+  const [backlinksLoading, setBacklinksLoading] = useState(false);
+  const prevBacklinksNoteId = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    let current = true;
+    const noteChanged = prevBacklinksNoteId.current !== note?.id;
+    prevBacklinksNoteId.current = note?.id;
+    if (noteChanged || !note || tab !== "info") {
+      setBacklinks([]);
+      setBacklinksOffset(0);
+      setBacklinksMore(false);
+    }
+    if (tab === "info" && note && isTauriRuntime()) {
+      setBacklinksLoading(true);
+      void api.references(note.id, 0).then((rows) => {
+        if (!current) return;
+        setBacklinks(rows.slice(0, 50));
+        setBacklinksOffset(0);
+        setBacklinksMore(rows.length > 50);
+      }).catch(() => {}).finally(() => {
+        if (current) setBacklinksLoading(false);
+      });
+    }
+    return () => { current = false; };
+  }, [tab, note?.id, note?.contentHash, refreshNonce]);
+
+  const loadMoreBacklinks = () => {
+    if (!note || backlinksLoading || !backlinksMore) return;
+    const nextOffset = backlinksOffset + 50;
+    setBacklinksLoading(true);
+    void api.references(note.id, nextOffset).then((rows) => {
+      setBacklinks((prev) => [...prev, ...rows.slice(0, 50)]);
+      setBacklinksOffset(nextOffset);
+      setBacklinksMore(rows.length > 50);
+    }).finally(() => setBacklinksLoading(false));
+  };
+
+  const [preview, setPreview] = useState<{ id: number; text: string | null } | null>(null);
   useEffect(() => {
     let current = true;
     setPreview(null);
-    if (note && previewRevId !== null) {
+    if (note && previewRevId !== null && isTauriRuntime()) {
       const id = previewRevId;
-      void api.getRevisionContent(note.id, id).then(text => {
+      void api.getRevisionContent(note.id, id).then((text) => {
         if (current) setPreview({ id, text });
       }).catch(() => { if (current) setPreview({ id, text: null }); });
     }
     return () => { current = false; };
   }, [note?.id, previewRevId]);
 
+  useEffect(() => {
+    if (calloutKind && !callouts.some((c) => c.kind === calloutKind)) {
+      setCalloutKind(null);
+    }
+  }, [callouts, calloutKind]);
+
   const headings = useMemo(() => (note ? extractOutline(note.contentMd) : []), [note]);
+  const visibleCallouts = useMemo(
+    () => (calloutKind ? callouts.filter((c) => c.kind === calloutKind) : callouts),
+    [callouts, calloutKind],
+  );
 
   const tabs: { id: InspectorTab; label: string; icon: React.ReactNode }[] = [
-    { id: "outline", label: t("inspector.outline"), icon: <ListTree size={13} /> },
+    { id: "structure", label: t("inspector.structure"), icon: <ListTree size={13} /> },
     { id: "revisions", label: t("inspector.revisions"), icon: <Clock size={13} /> },
     { id: "info", label: t("inspector.info"), icon: <Info size={13} /> },
   ];
@@ -113,30 +182,112 @@ export function InspectorPanel({
           <p className="py-8 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
             —
           </p>
-        ) : tab === "outline" ? (
-          headings.length === 0 ? (
-            <p className="py-8 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-              {t("inspector.noHeadings")}
-            </p>
-          ) : (
-            <nav className="space-y-0.5">
-              {headings.map((h) => (
-                <button
-                  key={`${h.index}-${h.text}`}
-                  type="button"
-                  onClick={() => onJumpToHeading(h.index)}
-                  style={{
-                    paddingLeft: `${(h.level - 1) * 12 + 8}px`,
-                    color: h.level === 1 ? "var(--text-primary)" : "var(--text-secondary)",
-                    fontWeight: h.level === 1 ? 600 : 450,
-                  }}
-                  className="block w-full truncate rounded-lg py-1.5 pr-2 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  {h.text}
-                </button>
-              ))}
-            </nav>
-          )
+        ) : tab === "structure" ? (
+          <div className="space-y-4">
+            {headings.length === 0 ? (
+              <p className="py-6 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+                {t("inspector.noHeadings")}
+              </p>
+            ) : (
+              <nav className="space-y-0.5" aria-label={t("inspector.outline")}>
+                {headings.map((h) => (
+                  <button
+                    key={`${h.index}-${h.text}`}
+                    type="button"
+                    onClick={() => onJumpToHeading(h.index)}
+                    style={{
+                      paddingLeft: `${(h.level - 1) * 12 + 8}px`,
+                      color: h.level === 1 ? "var(--text-primary)" : "var(--text-secondary)",
+                      fontWeight: h.level === 1 ? 600 : 450,
+                    }}
+                    className="block w-full truncate rounded-lg py-1.5 pr-2 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    {h.text}
+                  </button>
+                ))}
+              </nav>
+            )}
+
+            {callouts.length > 0 && (
+              <section className="border-t pt-3" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="mb-2 flex items-center justify-between gap-2 px-1">
+                  <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
+                    {t("inspector.callouts")} · {callouts.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const text = visibleCallouts.map((m) => `${m.title} · ${m.text}`).join("\n\n");
+                      void writeMarkdownToClipboard(text).then(() => {
+                        setCopiedMarks(true);
+                        setTimeout(() => setCopiedMarks(false), 1600);
+                      });
+                    }}
+                    aria-label={t(calloutKind ? "write.copyMarked" : "desk.copy")}
+                    data-tooltip={t(copiedMarks ? "write.copied" : calloutKind ? "write.copyMarked" : "desk.copy")}
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                  >
+                    <ClipboardCopy size={12} />
+                  </button>
+                </div>
+
+                {callouts.length > 1 && (
+                  <div className="mb-2 flex flex-wrap gap-1 px-1">
+                    <button
+                      type="button"
+                      aria-pressed={!calloutKind}
+                      onClick={() => setCalloutKind(null)}
+                      className="rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors"
+                      style={{
+                        background: !calloutKind ? "var(--accent-soft)" : "var(--bg-hover)",
+                        color: !calloutKind ? "var(--accent)" : "var(--text-secondary)",
+                      }}
+                    >
+                      {t("write.allMarks")}
+                    </button>
+                    {kinds
+                      .filter((k) => callouts.some((c) => c.kind === k))
+                      .map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          aria-pressed={calloutKind === k}
+                          onClick={() => setCalloutKind(k)}
+                          className={`tone-${k} rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors`}
+                          style={{
+                            background:
+                              calloutKind === k
+                                ? "color-mix(in srgb, var(--tone) 15%, transparent)"
+                                : "var(--bg-hover)",
+                            color: calloutKind === k ? "var(--tone)" : "var(--text-secondary)",
+                          }}
+                        >
+                          {blockNames[k][language === "zh-CN" ? 0 : 1]}
+                        </button>
+                      ))}
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  {visibleCallouts.map((item) => (
+                    <button
+                      key={item.pos}
+                      type="button"
+                      onClick={() => onJumpToPos(item.pos)}
+                      className={`tone-${item.kind} block w-full rounded-lg border border-transparent px-2 py-1.5 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)]`}
+                    >
+                      <span className="font-semibold" style={{ color: "var(--tone)" }}>
+                        {item.title}
+                      </span>
+                      <p className="mt-0.5 line-clamp-2 leading-snug" style={{ color: "var(--text-secondary)" }}>
+                        {item.text}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
         ) : tab === "revisions" ? (
           revisions.length === 0 ? (
             <p className="py-8 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
@@ -191,7 +342,7 @@ export function InspectorPanel({
                     </div>
                     {isExpanded && (typeof snapshot === "string" ? (
                       <RevisionPreview current={note.contentMd} snapshot={snapshot} language={language} />
-                    ) : <span role="status">{snapshot === null ? t("inspector.error") : "…"}</span>)}
+                    ) : <span role="status" className="text-xs text-[var(--text-muted)]">{snapshot === null ? t("inspector.error") : "…"}</span>)}
                   </div>
                 );
               })}
@@ -208,7 +359,7 @@ export function InspectorPanel({
             <InfoRow label={t("inspector.updatedAt")} value={formatDateTime(note.updatedAt, language)} />
 
             <div className="border-t pt-3" style={{ borderColor: "var(--border-subtle)" }}>
-              <div className="mb-2 text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+              <div className="mb-2 text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
                 {t("inspector.tags")}
               </div>
               {note.tags.length === 0 ? (
@@ -232,6 +383,51 @@ export function InspectorPanel({
                 </div>
               )}
             </div>
+
+            <div className="border-t pt-3" style={{ borderColor: "var(--border-subtle)" }}>
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
+                  {t("inspector.backlinks")}
+                </span>
+                {backlinks.length > 0 && (
+                  <span className="text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
+                    {backlinks.length}{backlinksMore ? "+" : ""}
+                  </span>
+                )}
+              </div>
+              {backlinksLoading && backlinks.length === 0 ? (
+                <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>…</span>
+              ) : backlinks.length === 0 ? (
+                <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                  {t("inspector.noBacklinks")}
+                </span>
+              ) : (
+                <div className="space-y-1">
+                  {backlinks.map((ref) => (
+                    <button
+                      key={ref.id}
+                      type="button"
+                      onClick={() => onOpenNote(ref.id)}
+                      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <ArrowUpRight size={12} className="shrink-0" style={{ color: "var(--accent)" }} />
+                      <span className="truncate">{ref.title || t("list.untitled")}</span>
+                    </button>
+                  ))}
+                  {backlinksMore && (
+                    <button
+                      type="button"
+                      disabled={backlinksLoading}
+                      onClick={loadMoreBacklinks}
+                      className="w-full py-1.5 text-center text-[11.5px] font-medium text-[var(--accent)] hover:underline"
+                    >
+                      {backlinksLoading ? "…" : t("list.more")}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -250,29 +446,60 @@ function InfoRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-
 function RevisionPreview({ current, snapshot, language }: { current: string; snapshot: string; language: LanguageCode }) {
   const [compare, setCompare] = useState(current !== snapshot);
-  const t = (key: string) => translate(language, key);
-  const changes = useMemo(() => {
-    const from = current.split("\n");
-    const to = snapshot.split("\n");
-    let head = 0;
-    while (head < from.length && from[head] === to[head]) head++;
-    let tail = 0;
-    while (tail < Math.min(from.length, to.length) - head && from.at(-tail - 1) === to.at(-tail - 1)) tail++;
-    return [from.slice(head, from.length - tail).join("\n"), to.slice(head, to.length - tail).join("\n")];
-  }, [current, snapshot]);
-  const style = "my-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-code)] p-2 text-xs select-text";
+  const t = (key: string, vars?: Record<string, string | number>) => translate(language, key, vars);
+  const diffLines = useMemo(() => computeLineDiff(current, snapshot, 2), [current, snapshot]);
+
   return (
     <div className="mt-2 text-xs">
-      {current !== snapshot && <button type="button" className="mb-2 underline" onClick={() => setCompare(!compare)}>
-        {t(compare ? "inspector.full" : "inspector.compare")}
-      </button>}
-      {compare ? <>
-        <p>{t("inspector.before")}</p><pre className={style}>{changes[0] || "—"}</pre>
-        <p>{t("inspector.after")}</p><pre className={style}>{changes[1] || "—"}</pre>
-      </> : <pre className={style}>{snapshot}</pre>}
+      {current !== snapshot && (
+        <button type="button" className="mb-1.5 font-medium text-[var(--accent)] hover:underline" onClick={() => setCompare(!compare)}>
+          {t(compare ? "inspector.full" : "inspector.compare")}
+        </button>
+      )}
+      {compare && diffLines.length > 0 ? (
+        <div className="fleeting-scroll max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] font-mono text-[11px] leading-[1.55] select-text">
+          {diffLines.map((line, i) => {
+            if (line.kind === "gap") {
+              return (
+                <div key={`g-${i}`} className="border-y border-[var(--border-subtle)] px-2 py-0.5 text-center text-[10px]" style={{ color: "var(--text-muted)" }}>
+                  {t("inspector.unchangedLines", { n: line.count })}
+                </div>
+              );
+            }
+            const isAdded = line.kind === "added";
+            const isRemoved = line.kind === "removed";
+            return (
+              <div
+                key={`l-${i}`}
+                className="flex whitespace-pre-wrap break-all px-2 py-0.5"
+                style={{
+                  background: isAdded
+                    ? "light-dark(rgba(59,122,87,0.14), rgba(104,176,135,0.18))"
+                    : isRemoved
+                      ? "var(--danger-soft)"
+                      : undefined,
+                  color: isAdded
+                    ? "var(--success)"
+                    : isRemoved
+                      ? "var(--danger)"
+                      : "var(--text-secondary)",
+                }}
+              >
+                <span className="mr-1.5 inline-block w-3 shrink-0 select-none opacity-80">
+                  {isAdded ? "+" : isRemoved ? "−" : " "}
+                </span>
+                <span className="min-w-0 flex-1">{line.text || " "}</span>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <pre className="fleeting-scroll max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-code)] p-2 font-mono text-[11px] select-text">
+          {snapshot}
+        </pre>
+      )}
     </div>
   );
 }

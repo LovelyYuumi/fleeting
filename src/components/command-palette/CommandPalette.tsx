@@ -32,9 +32,16 @@ export interface CommandActions {
   exportAllZip: () => void;
 }
 
+interface RecentNoteItem {
+  id: string;
+  title: string;
+  updatedAt?: number;
+}
+
 interface CommandPaletteProps {
   open: boolean;
   language: LanguageCode;
+  recentNotes?: RecentNoteItem[];
   onClose: () => void;
   onSelectNote: (noteId: string, query: string) => void;
   actions: CommandActions;
@@ -42,11 +49,13 @@ interface CommandPaletteProps {
 
 type PaletteItem =
   | { kind: "note"; note: SearchResult }
+  | { kind: "recent"; id: string; title: string; updatedAt?: number }
   | { kind: "action"; id: string; label: string; shortcut?: string; icon: React.ReactNode; run: () => void };
 
 export function CommandPalette({
   open,
   language,
+  recentNotes = [],
   onClose,
   onSelectNote,
   actions,
@@ -199,9 +208,14 @@ export function CommandPalette({
     if (isCommandOnly) return matchedActions;
 
     const noteItems: PaletteItem[] = noteResults.map((note) => ({ kind: "note", note }));
-    if (!q) return matchedActions;
+    if (!q) {
+      const recentItems: PaletteItem[] = recentNotes
+        .slice(0, 6)
+        .map((n) => ({ kind: "recent", id: n.id, title: n.title, updatedAt: n.updatedAt }));
+      return [...recentItems, ...matchedActions];
+    }
     return [...noteItems, ...matchedActions];
-  }, [allActions, cleanQuery, isCommandOnly, noteResults]);
+  }, [allActions, cleanQuery, isCommandOnly, noteResults, recentNotes]);
 
   useEffect(() => {
     dialogRef.current?.querySelectorAll("[data-palette-result]")[selectedIndex]?.scrollIntoView({ block: "nearest" });
@@ -213,6 +227,8 @@ export function CommandPalette({
       dialogRef.current?.close();
       if (item.kind === "note") {
         onSelectNote(item.note.id, cleanQuery);
+      } else if (item.kind === "recent") {
+        onSelectNote(item.id, "");
       } else {
         item.run();
       }
@@ -277,6 +293,45 @@ export function CommandPalette({
             <div className="space-y-0.5">
               {items.map((item, idx) => {
                 const selected = idx === selectedIndex;
+                const prev = items[idx - 1];
+                const showRecentHeader = !cleanQuery && !isCommandOnly && item.kind === "recent" && idx === 0;
+                const showActionsHeader =
+                  !cleanQuery &&
+                  !isCommandOnly &&
+                  item.kind === "action" &&
+                  prev?.kind === "recent";
+                if (item.kind === "recent") {
+                  return (
+                    <div key={`r-${item.id}`}>
+                      {showRecentHeader && (
+                        <div className="px-3 pb-1 pt-1 text-[10.5px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
+                          {t("command.recentGroup")}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        data-palette-result=""
+                        onMouseEnter={() => setSelectedIndex(idx)}
+                        onClick={() => executeItem(item)}
+                        className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors"
+                        style={{
+                          background: selected ? "var(--accent-soft)" : "transparent",
+                          color: selected ? "var(--accent)" : "var(--text-primary)",
+                        }}
+                      >
+                        <span className="flex min-w-0 items-center gap-2.5 text-[13px] font-medium">
+                          <FileText size={14} style={{ color: selected ? "var(--accent)" : "var(--text-muted)" }} />
+                          <span className="truncate">{item.title || t("list.untitled")}</span>
+                        </span>
+                        {item.updatedAt && (
+                          <span className="shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            {formatRelativeTime(item.updatedAt, language)}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  );
+                }
                 if (item.kind === "note") {
                   return (
                     <button
@@ -320,25 +375,31 @@ export function CommandPalette({
                 }
 
                 return (
-                  <button
-                    key={`a-${item.id}`}
-                    type="button"
-                    data-palette-result="" onMouseEnter={() => setSelectedIndex(idx)}
-                    onClick={() => executeItem(item)}
-                    className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors"
-                    style={{
-                      background: selected ? "var(--accent-soft)" : "transparent",
-                      color: selected ? "var(--accent)" : "var(--text-primary)",
-                    }}
-                  >
-                    <span className="flex items-center gap-2.5 text-[13px] font-medium">
-                      <span style={{ color: selected ? "var(--accent)" : "var(--text-secondary)" }}>
-                        {item.icon}
+                  <div key={`a-${item.id}`}>
+                    {showActionsHeader && (
+                      <div className="mt-1 border-t border-[var(--border-subtle)] px-3 pb-1 pt-2 text-[10.5px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
+                        {t("command.actionsGroup")}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      data-palette-result="" onMouseEnter={() => setSelectedIndex(idx)}
+                      onClick={() => executeItem(item)}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors"
+                      style={{
+                        background: selected ? "var(--accent-soft)" : "transparent",
+                        color: selected ? "var(--accent)" : "var(--text-primary)",
+                      }}
+                    >
+                      <span className="flex items-center gap-2.5 text-[13px] font-medium">
+                        <span style={{ color: selected ? "var(--accent)" : "var(--text-secondary)" }}>
+                          {item.icon}
+                        </span>
+                        <span>{item.label}</span>
                       </span>
-                      <span>{item.label}</span>
-                    </span>
-                    {item.shortcut && <span className="kbd-pill">{item.shortcut}</span>}
-                  </button>
+                      {item.shortcut && <span className="kbd-pill">{item.shortcut}</span>}
+                    </button>
+                  </div>
                 );
               })}
             </div>

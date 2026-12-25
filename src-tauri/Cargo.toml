@@ -1,6 +1,6 @@
 [package]
 name = "fleeting"
-version = "0.3.1"
+version = "0.4.0"
 description = "Fleeting — Fast, warm, open-source cross-platform quick-capture & lightweight Markdown notes app"
 authors = ["Fleeting Contributors"]
 license = "MIT"
@@ -37,8 +37,12 @@ tauri-plugin-updater = { version = "=2.14.1", default-features = false, features
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard", "NSPasteboardItem"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSApplication", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSString", "NSData", "NSDictionary", "NSError"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["VNRequestHandler", "VNRecognizeTextRequest", "VNRequest", "VNObservation", "VNTypes"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation", "Foundation_Collections"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"

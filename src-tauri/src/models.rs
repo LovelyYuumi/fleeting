@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,10 +120,24 @@ pub struct AppSettings {
     pub left_sidebar_open: bool,
     pub list_pane_open: bool,
     pub right_sidebar_open: bool,
+    #[serde(default = "default_left_sidebar_width")]
+    pub left_sidebar_width: i64,
+    #[serde(default = "default_list_pane_width")]
+    pub list_pane_width: i64,
+    #[serde(default)]
+    pub highlight_bold: bool,
 }
 
 fn default_theme_motion() -> bool {
     true
+}
+
+fn default_left_sidebar_width() -> i64 {
+    192
+}
+
+fn default_list_pane_width() -> i64 {
+    280
 }
 
 impl Default for AppSettings {
@@ -138,8 +153,93 @@ impl Default for AppSettings {
             left_sidebar_open: true,
             list_pane_open: true,
             right_sidebar_open: false,
+            left_sidebar_width: default_left_sidebar_width(),
+            list_pane_width: default_list_pane_width(),
+            highlight_bold: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UserTemplate {
+    pub name: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFilter {
+    pub name: String,
+    pub view: String,
+    pub selected_tag: Option<String>,
+    pub sort_by: String,
+    pub search_query: String,
+    pub days: i64,
+}
+
+fn default_keep_count() -> u32 {
+    5
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoBackupConfig {
+    pub parent: String,
+    pub days: u32,
+    #[serde(default = "default_keep_count")]
+    pub keep_count: u32,
+    pub last: i64,
+}
+
+impl Default for AutoBackupConfig {
+    fn default() -> Self {
+        Self {
+            parent: String::new(),
+            days: 0,
+            keep_count: default_keep_count(),
+            last: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedWindowState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub opacity: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspacePrefs {
+    #[serde(default)]
+    pub templates: Vec<UserTemplate>,
+    #[serde(default)]
+    pub saved_filters: Vec<SavedFilter>,
+    #[serde(default)]
+    pub folded_headings: HashMap<String, Vec<usize>>,
+    #[serde(default)]
+    pub auto_backup: AutoBackupConfig,
+    #[serde(default)]
+    pub pinned_windows: HashMap<String, PinnedWindowState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanAttachmentReport {
+    pub count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrResult {
+    pub text: String,
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,13 +1,8 @@
 import { ThemedSelect } from "@/components/common/ThemedSelect";
 import { ArrowDownToLine, Code2, Columns2, Copy, Minus, Plus, Rows2 } from "lucide-react";
 import type { Editor } from "@tiptap/core";
-import { codeLanguages } from "./formatting";
+import { codeLanguageLabels, codeLanguages } from "./formatting";
 import { writeMarkdownToClipboard } from "./clipboard";
-
-const languageLabels: Record<string, string> = {
-  javascript: "JavaScript", typescript: "TypeScript", python: "Python", rust: "Rust",
-  css: "CSS", xml: "XML", json: "JSON", sql: "SQL", bash: "Bash",
-};
 
 type Props = {
   editor: Editor;
@@ -45,7 +40,7 @@ export function ContextTools({ editor, t, feedback, table, language }: Props) {
       <ThemedSelect label={t("write.language")} value={language}
         options={[
           { value: "", label: t("write.auto") },
-          ...codeLanguages.map(value => ({ value, label: languageLabels[value] ?? value })),
+          ...codeLanguages.map(value => ({ value, label: codeLanguageLabels[value] ?? value })),
           ...(language && !codeLanguages.includes(language) ? [{ value: language, label: language }] : []),
         ]}
         onChange={value => editor.chain().focus().updateAttributes("codeBlock", { language: value || null }).run()} />

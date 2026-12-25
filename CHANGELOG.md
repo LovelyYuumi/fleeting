@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
+闪念 0.4.0 改用 macOS Vision 与 Windows `Windows.Media.Ocr` 系统原生离线 OCR，移除 Tesseract/WASM 依赖，前端包体缩减约 8.3 MB。同时将工作区能力收拢回左栏常用筛选、待办按任务直接勾选以及右栏大纲/标注、行级差异历史与反向链接，并补齐 `[[` 双向链接、孤儿附件清理、自动备份保留策略以及编辑器与数据库并发性能优化。
+
+### Added
+- Native offline OCR via macOS Vision (`VNRecognizeTextRequest`) and Windows `Windows.Media.Ocr`, removing `tesseract.js` / WASM / language model files (~8.3 MB smaller frontend bundle).
+- `note_links` index table with broken/trashed internal link visual indicators and cursor-following `[[` wikilink autocomplete.
+- Inline task completion directly from the new **By Note / By Task** toggle inside the Tasks view (`content_hash` guarded transaction).
+- Saved Filters in the left sidebar, Recent Notes in the empty Command Palette (`⌘K`), and right-click context menus on note cards and tags.
+- Floating code-block language selector and copy button with 17 highlighted languages (adds Go, Java, C, C++, Swift, YAML, Markdown, Diff).
+- Unified line-by-line LCS diff view with collapsed context inside Revision History, plus Backlinks inside Inspector Info and Callouts alongside Outline.
+- Automatic backup retention rotation (manual backups untouched) and safe orphan attachment cleanup preview/GC in Settings.
+- Persistent storage in SQLite for templates, saved filters, folded headings, bold highlight toggle, pane widths, auto-backup config, and pinned note geometry/opacity.
+- External link `Cmd/Ctrl+Click` open in default browser and inline link action popover.
+- Windows unified single title bar with native-style window controls, Quick Capture cursor-monitor positioning, gentle auto-height, macOS previous-app focus restore, and background animation pause.
+
+### Changed
+- Consolidated `WorkspaceNav` modal back into native workspace panes (Inspector **Outline / History / Info**, Sidebar Saved Filters, Tasks **By Note / By Task**, Command Palette Recent Notes) and removed duplicate Settings button from top bar.
+- Pure Markdown heading semantics (removed implicit CSS enlargement of the first paragraph).
+- Unified modal and dialog styling across Image Lightbox, Link picker, and Template manager; tuned callout and syntax-highlighting palettes for all four illustrated themes.
+- WAL read/write SQLite connection separation, batched search tag loading, raw binary IPC image uploads, zero-remount Tiptap state switching with isolated undo history, and decoupled Quick Capture bundle.
+
 ## [0.3.1] - 2026-12-12
 
 主窗口在前台时约每 3 分钟检查一次更新，后台约每小时一次。回到应用会按需补查。版本未变时只读取响应头，离线时暂停。仍由你决定何时下载、安装和重启。
@@ -101,7 +123,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bilingual UI (i18n)** in Simplified Chinese (`zh-CN`) and English (`en-US`).
 - **Open-source engineering**: MIT License, bilingual READMEs, `CONTRIBUTING.md`, `AGENTS.md`, `docs/BLUEPRINT.md`, and GitHub Actions CI & cross-platform release workflows.
 
-[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/LovelyYuumi/fleeting/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/LovelyYuumi/fleeting/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/LovelyYuumi/fleeting/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/LovelyYuumi/fleeting/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/LovelyYuumi/fleeting/compare/v0.1.2...v0.2.2

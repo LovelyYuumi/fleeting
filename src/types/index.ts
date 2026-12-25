@@ -92,7 +92,59 @@ export interface AppSettings {
   leftSidebarOpen: boolean;
   listPaneOpen: boolean;
   rightSidebarOpen: boolean;
+  leftSidebarWidth: number;
+  listPaneWidth: number;
+  highlightBold: boolean;
 }
+
+export interface UserTemplate {
+  name: string;
+  body: string;
+}
+
+export interface SavedFilter {
+  name: string;
+  view: SmartView;
+  selectedTag: string | null;
+  sortBy: SortBy;
+  searchQuery: string;
+  days: number;
+}
+
+export interface AutoBackupConfig {
+  parent: string;
+  days: number;
+  keepCount: number;
+  last: number;
+}
+
+export interface PinnedWindowState {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  opacity: number;
+}
+
+export interface WorkspacePrefs {
+  templates: UserTemplate[];
+  savedFilters: SavedFilter[];
+  foldedHeadings: Record<string, number[]>;
+  autoBackup: AutoBackupConfig;
+  pinnedWindows: Record<string, PinnedWindowState>;
+}
+
+export interface OrphanAttachmentReport {
+  count: number;
+  totalBytes: number;
+}
+
+export interface OcrResult {
+  text: string;
+  warning: string | null;
+}
+
+export type NoteLinkStatus = "active" | "trashed" | "missing";
 
 export interface AttachmentInfo {
   id: string;

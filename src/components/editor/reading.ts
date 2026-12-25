@@ -2,6 +2,7 @@ import { Extension, type Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import type { NoteLinkStatus } from "@/types";
 
 export const blockNames = {
   key: ["重点", "Key point"], decision: ["决定", "Decision"],
@@ -84,7 +85,44 @@ export function findRanges(doc: PMNode, term: string) {
   return result;
 }
 
-interface ReadingOptions { folded: number[]; term: string; index: number; foldLabel: string; summary: string }
+export function headingIndicesFromPositions(doc: PMNode, positions: number[]): number[] {
+  if (!positions.length) return [];
+  const set = new Set(positions);
+  const out: number[] = [];
+  let idx = 0;
+  doc.forEach((node, pos) => {
+    if (node.type.name === "heading") {
+      if (set.has(pos)) out.push(idx);
+      idx++;
+    }
+  });
+  return out;
+}
+
+export function headingPositionsFromIndices(doc: PMNode, indices: number[]): number[] {
+  if (!indices.length) return [];
+  const set = new Set(indices);
+  const out: number[] = [];
+  let idx = 0;
+  doc.forEach((node, pos) => {
+    if (node.type.name === "heading") {
+      if (set.has(idx)) out.push(pos);
+      idx++;
+    }
+  });
+  return out;
+}
+
+interface ReadingOptions {
+  folded: number[];
+  term: string;
+  index: number;
+  foldLabel: string;
+  summary: string;
+  linkStatuses: Record<string, NoteLinkStatus>;
+  brokenLabel: string;
+  trashedLabel: string;
+}
 interface ReadingState extends ReadingOptions { marks: DecorationSet; count: number }
 export const reading = new PluginKey<ReadingState>("fleeting-read");
 
@@ -94,6 +132,24 @@ function decorate(doc: PMNode, options: ReadingOptions): ReadingState {
   const index = hits.length ? (options.index % hits.length + hits.length) % hits.length : 0;
   hits.forEach(({ from, to }, i) => marks.push(Decoration.inline(from, to,
     { class: i === index ? "hit current-hit" : "hit" })));
+  if (Object.keys(options.linkStatuses).length > 0) {
+    doc.descendants((node, pos) => {
+      if (!node.isText) return;
+      const linkMark = node.marks.find((m) => m.type.name === "link");
+      const href = typeof linkMark?.attrs?.href === "string" ? linkMark.attrs.href : "";
+      const id = href.match(/^\.\/note-([a-f0-9-]{36})\.md$/i)?.[1];
+      if (!id) return;
+      const status = options.linkStatuses[id];
+      if (status === "trashed" || status === "missing") {
+        marks.push(
+          Decoration.inline(pos, pos + node.nodeSize, {
+            class: status === "trashed" ? "note-link-trashed" : "note-link-missing",
+            "data-tooltip": status === "trashed" ? options.trashedLabel : options.brokenLabel,
+          }),
+        );
+      }
+    });
+  }
   let hiddenBelow = Infinity;
   let summary: { blocks: number; tasks: number } | undefined;
   doc.forEach((node, pos) => {
@@ -157,13 +213,24 @@ export const Reading = Extension.create({
   addProseMirrorPlugins: () => [new Plugin<ReadingState>({
     key: reading,
     state: {
-      init: (_, state) => decorate(state.doc, { term: "", index: 0, folded: [], foldLabel: "Fold", summary: "{n} · {t}" }),
+      init: (_, state) =>
+        decorate(state.doc, {
+          term: "",
+          index: 0,
+          folded: [],
+          foldLabel: "Fold",
+          summary: "{n} · {t}",
+          linkStatuses: {},
+          brokenLabel: "Missing note",
+          trashedLabel: "In trash",
+        }),
       apply(tr, previous) {
         const changes = tr.getMeta(reading);
         if (!changes && !tr.docChanged && !(previous.folded.length && tr.selectionSet)) return previous;
         // Plain paragraph edits only move later decorations. Avoid walking
         // a long note on each keystroke when nothing structural changed.
         if (tr.docChanged && !changes && !previous.term && !previous.folded.length &&
+            Object.keys(previous.linkStatuses).length === 0 &&
             tr.steps.length === 1 && tr.mapping.maps.length === 1) {
           let inline = false;
           tr.mapping.maps[0].forEach((from, to, start, end) => {

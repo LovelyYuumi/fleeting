@@ -57,7 +57,7 @@ impl Database {
         limit: usize,
     ) -> AppResult<Vec<NoteSummary>> {
         use rusqlite::types::Value;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn();
         let view = filter.view.as_deref().unwrap_or("all");
         let view_predicate = match view {
             "trash" => "n.deleted_at IS NOT NULL",
@@ -172,7 +172,7 @@ impl Database {
             return Ok(Vec::new());
         }
 
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn();
         let limit_i64 = limit.clamp(1, 200) as i64;
 
         let mut results: Vec<SearchResult> = Vec::new();
@@ -233,17 +233,28 @@ impl Database {
                 .collect::<Result<Vec<_>, _>>()?;
         }
 
-        // Attach tags
-        let mut tag_stmt = conn.prepare(
-            "SELECT t.name FROM tags t
-             INNER JOIN note_tags nt ON nt.tag_id = t.id
-             WHERE nt.note_id = ?1
-             ORDER BY t.name ASC",
-        )?;
-        for item in &mut results {
-            item.tags = tag_stmt
-                .query_map(params![item.id], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
+        // Attach tags in a single batched query (no N+1)
+        if !results.is_empty() {
+            let indices: std::collections::HashMap<String, usize> = results
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (item.id.clone(), i))
+                .collect();
+            let slots = vec!["?"; results.len()].join(",");
+            let mut tag_stmt = conn.prepare(&format!(
+                "SELECT nt.note_id, t.name FROM note_tags nt
+                 INNER JOIN tags t ON nt.tag_id = t.id
+                 WHERE nt.note_id IN ({slots})
+                 ORDER BY nt.note_id, t.name ASC"
+            ))?;
+            let mut pairs = tag_stmt.query(params_from_iter(indices.keys()))?;
+            while let Some(pair) = pairs.next()? {
+                let note_id: String = pair.get(0)?;
+                let tag: String = pair.get(1)?;
+                if let Some(&idx) = indices.get(&note_id) {
+                    results[idx].tags.push(tag);
+                }
+            }
         }
 
         Ok(results)

@@ -277,6 +277,46 @@ pub fn open_tasks(md: &str) -> Vec<String> {
     tasks
 }
 
+/// Checks off the `ordinal`-th open task (`- [ ]`) outside fenced code blocks,
+/// preserving line endings, indentation, quote prefixes, and verifying total open count.
+pub fn toggle_open_task_at(md: &str, ordinal: usize, expected_open_count: usize) -> Option<String> {
+    let mut lines = MarkdownLines::default();
+    let mut open_positions: Vec<usize> = Vec::new();
+    let mut offset = 0;
+
+    for line in md.split_inclusive('\n') {
+        let trimmed = match lines.next(line) {
+            Line::Text(text) => text,
+            _ => {
+                offset += line.len();
+                continue;
+            }
+        };
+        if let Some(m) = TODO_UNCHECKED_RE.find(trimmed) {
+            if let Some(bracket) = m.as_str().find('[') {
+                let trim_offset = line.len() - trimmed.len();
+                let ws_pos = offset + trim_offset + bracket + 1;
+                if md[ws_pos..].chars().next().is_some_and(char::is_whitespace) {
+                    open_positions.push(ws_pos);
+                }
+            }
+        }
+        offset += line.len();
+    }
+
+    if open_positions.len() != expected_open_count || ordinal >= open_positions.len() {
+        return None;
+    }
+
+    let target = open_positions[ordinal];
+    let ch = md[target..].chars().next()?;
+    let mut out = String::with_capacity(md.len());
+    out.push_str(&md[..target]);
+    out.push('x');
+    out.push_str(&md[target + ch.len_utf8()..]);
+    Some(out)
+}
+
 fn parse_with_tasks(md: &str, mut on_task: impl FnMut(&str)) -> ParsedMarkdown {
     let mut lines = MarkdownLines::default();
     let mut tags = Vec::new();
@@ -572,5 +612,19 @@ let x = 1;
         assert!(renamed.contains("#事业 和 #事业/架构"));
         assert!(renamed.contains("`#工作`"));
         assert!(renamed.contains("```\n#工作\n```"));
+    }
+
+    #[test]
+    fn toggles_open_task_with_quote_code_and_crlf_safety() {
+        let md = "> **决定**\r\n>\r\n> - [ ] first\r\n> - [x] done\r\n\r\n```md\r\n- [ ] fake\r\n```\r\n- [ ] second\r\n";
+        assert!(toggle_open_task_at(md, 0, 1).is_none());
+        assert!(toggle_open_task_at(md, 2, 2).is_none());
+        let first_done = toggle_open_task_at(md, 0, 2).unwrap();
+        assert!(first_done.contains("> - [x] first\r\n"));
+        assert!(first_done.contains("```md\r\n- [ ] fake\r\n```"));
+        assert!(first_done.contains("- [ ] second\r\n"));
+        assert_eq!(open_tasks(&first_done), ["second"]);
+        let second_done = toggle_open_task_at(&first_done, 0, 1).unwrap();
+        assert!(open_tasks(&second_done).is_empty());
     }
 }

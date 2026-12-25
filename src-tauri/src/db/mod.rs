@@ -3,14 +3,15 @@ pub mod search;
 pub mod settings;
 
 use crate::error::AppResult;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 const INITIALIZED_KEY: &str = "initialized";
 
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
+    pub(crate) read_conn: Option<Mutex<Connection>>,
     pub data_dir: PathBuf,
     pub attachments_dir: PathBuf,
 }
@@ -22,9 +23,10 @@ impl Database {
         std::fs::create_dir_all(&attachments_dir)?;
 
         let db_path = data_dir.join("fleeting.db");
-        let conn = Connection::open(db_path)?;
-        let db = Self {
+        let conn = Connection::open(&db_path)?;
+        let mut db = Self {
             conn: Mutex::new(conn),
+            read_conn: None,
             data_dir,
             attachments_dir,
         };
@@ -32,8 +34,24 @@ impl Database {
         let fresh_install = db.is_fresh_install()?;
         db.initialize_onboarding(fresh_install)?;
         db.refresh_writing_metadata()?;
+        db.backfill_note_links()?;
         db.mark_initialized()?;
+
+        let reader = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        reader.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;")?;
+        db.read_conn = Some(Mutex::new(reader));
         Ok(db)
+    }
+
+    pub(crate) fn read_conn(&self) -> MutexGuard<'_, Connection> {
+        self.read_conn
+            .as_ref()
+            .unwrap_or(&self.conn)
+            .lock()
+            .unwrap()
     }
 
     #[cfg(test)]
@@ -43,6 +61,7 @@ impl Database {
         let conn = Connection::open_in_memory()?;
         let db = Self {
             conn: Mutex::new(conn),
+            read_conn: None,
             data_dir: temp_dir,
             attachments_dir,
         };
@@ -118,6 +137,13 @@ impl Database {
                 FOREIGN KEY (attachment_id) REFERENCES attachments(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS note_links (
+                source_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                PRIMARY KEY (source_id, target_id),
+                FOREIGN KEY (source_id) REFERENCES notes(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS daily_notes (
                 day TEXT PRIMARY KEY,
                 note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE
@@ -149,6 +175,7 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_notes_pinned ON notes(is_pinned DESC, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_revisions_note ON note_revisions(note_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag_id);
+            CREATE INDEX IF NOT EXISTS idx_note_links_target ON note_links(target_id);
             "#,
         )?;
         Ok(())
@@ -176,6 +203,7 @@ mod tests {
     fn legacy_database(data_dir: &Path) -> Database {
         let db = Database {
             conn: Mutex::new(Connection::open(data_dir.join("fleeting.db")).unwrap()),
+            read_conn: None,
             data_dir: data_dir.to_path_buf(),
             attachments_dir: data_dir.join("attachments"),
         };

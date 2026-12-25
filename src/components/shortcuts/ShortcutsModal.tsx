@@ -68,6 +68,8 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
         },
         { label: t("write.find"), keys: formatAccelerator("CmdOrCtrl+Shift+F") },
         { label: t("write.insert"), keys: "/" },
+        { label: zh ? "双链笔记补全" : "Link another note", keys: "[[" },
+        { label: zh ? "打开外部链接" : "Open external link", keys: formatAccelerator("CmdOrCtrl+Click") },
         {
           label: zh ? "打开设置中心" : "Open Settings",
           keys: formatAccelerator("CmdOrCtrl+,"),

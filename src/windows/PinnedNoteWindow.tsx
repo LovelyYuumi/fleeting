@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ExternalLink, Pin, X } from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/editor/MarkdownEditor";
 import { NoteSaveStatus } from "@/components/editor-save/NoteSaveStatus";
 import { useUpdateParticipation } from "@/components/update/useUpdateParticipation";
@@ -29,6 +30,9 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
   const [tags, setTags] = useState<TagCount[]>([]);
   const tagsRequest = useRef(0);
   const [opacity, setOpacity] = useState(100);
+  const opacityRef = useRef(100);
+  opacityRef.current = opacity;
+  const persistTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -75,8 +79,47 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
   useEffect(() => {
     void loadSettings().catch((error) => console.error("Failed to initialize settings:", error));
     void fetchNote();
-    if (isTauriRuntime()) void fetchTags();
-  }, [loadSettings, fetchNote, fetchTags]);
+    if (isTauriRuntime()) {
+      void fetchTags();
+      void api.getWorkspacePrefs().then((prefs) => {
+        const saved = prefs.pinnedWindows[noteId] ?? prefs.pinnedWindows._last;
+        if (saved && saved.opacity >= 72 && saved.opacity <= 100) {
+          setOpacity(saved.opacity);
+        }
+      }).catch(() => {});
+    }
+  }, [loadSettings, fetchNote, fetchTags, noteId]);
+
+  const schedulePersistGeometry = useCallback((nextOpacity = opacityRef.current) => {
+    if (!isTauriRuntime()) return;
+    clearTimeout(persistTimer.current);
+    persistTimer.current = setTimeout(() => {
+      const win = getCurrentWindow();
+      void Promise.all([win.outerPosition(), win.innerSize(), win.scaleFactor()])
+        .then(([pos, size, scale]) =>
+          api.savePinnedWindowState(noteId, {
+            x: Math.round(pos.x / scale),
+            y: Math.round(pos.y / scale),
+            width: Math.max(260, Math.round(size.width / scale)),
+            height: Math.max(220, Math.round(size.height / scale)),
+            opacity: Math.max(72, Math.min(100, Math.round(nextOpacity))),
+          }),
+        )
+        .catch(() => {});
+    }, 260);
+  }, [noteId]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const win = getCurrentWindow();
+    const unMoved = win.onMoved(() => schedulePersistGeometry());
+    const unResized = win.onResized(() => schedulePersistGeometry());
+    return () => {
+      clearTimeout(persistTimer.current);
+      void unMoved.then((fn) => fn(), () => {});
+      void unResized.then((fn) => fn(), () => {});
+    };
+  }, [schedulePersistGeometry]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -148,7 +191,11 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
             value={opacity}
             aria-label={t("pin.opacity")}
             data-tooltip={t("pin.opacity") + " · " + opacity + "%"}
-            onChange={(e) => setOpacity(Number(e.target.value))}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              setOpacity(next);
+              schedulePersistGeometry(next);
+            }}
             className="w-12 accent-[var(--accent)] cursor-pointer"
           />
           <button
@@ -177,9 +224,9 @@ function PinnedNoteSession({ noteId }: PinnedNoteWindowProps) {
         <ThemeAtmosphere />
         {note && settingsLoaded ? (
           <MarkdownEditor
-            key={editorVersion}
             ref={editorRef}
-            docKey={`pin-${note.id}`}
+            docKey={`pin-${note.id}-${editorVersion}`}
+            noteId={note.id}
             contentMd={saveState.editorContentMd}
             placeholder={t("editor.placeholder")}
             editable={note.deletedAt === null}

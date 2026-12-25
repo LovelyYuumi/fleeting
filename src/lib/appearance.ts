@@ -57,3 +57,26 @@ export function restoreCachedAppearance() {
     // The window will apply the saved settings when IPC completes.
   }
 }
+
+export function installWindowVisibilityPause(
+  subscribeTauri?: (cb: (visible: boolean) => void) => () => void,
+  initialVisible = true,
+) {
+  let hostVisible = initialVisible;
+  const sync = () => {
+    const hidden = document.hidden || !hostVisible;
+    if (hidden) document.documentElement.dataset.windowHidden = "true";
+    else delete document.documentElement.dataset.windowHidden;
+  };
+  document.addEventListener("visibilitychange", sync);
+  const unsubscribe = subscribeTauri?.((visible) => {
+    hostVisible = visible;
+    sync();
+  });
+  sync();
+  return () => {
+    document.removeEventListener("visibilitychange", sync);
+    unsubscribe?.();
+    delete document.documentElement.dataset.windowHidden;
+  };
+}

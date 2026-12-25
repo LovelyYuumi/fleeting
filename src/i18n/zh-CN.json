@@ -63,6 +63,13 @@
     "name": "模板名称",
     "manage": "管理模板",
     "remove": "移除模板",
+    "copyLink": "复制链接",
+    "editLink": "编辑链接",
+    "openExternal": "在浏览器打开",
+    "openNote": "打开笔记",
+    "brokenLink": "目标笔记不存在或已删除",
+    "trashedLink": "目标笔记位于回收站中",
+    "linkSearchEmpty": "没有找到可链接的笔记",
     "meeting": "模板 · 会议纪要",
     "book": "模板 · 读书笔记",
     "daily": "模板 · 每日记录",
@@ -109,7 +116,14 @@
     "failed": "本地识别失败，请检查图片后重试",
     "saveFailed": "请选择同一扩展名且尚不存在的文件",
     "none": "没有识别出文字",
-    "brackets": "图片说明中请勿使用方括号"
+    "brackets": "图片说明中请勿使用方括号",
+    "zhPackMissing": "未检测到系统简体中文 OCR 语言包，已使用当前系统语言识别。可在 Windows 设置 → 时间和语言 → 语言中添加中文以提升效果。"
+  },
+  "window": {
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "还原",
+    "hide": "隐藏到托盘"
   },
   "backup": {
     "unset": "未选择",
@@ -119,13 +133,29 @@
     "every0": "关闭",
     "every1": "每天",
     "every7": "每周",
+    "keep": "保留份数",
+    "keepCount": "最近 {n} 份",
+    "keepAll": "全部保留",
     "choose": "选择备份目录",
     "now": "立即备份",
     "noFolder": "请选择目录以启用自动备份",
-    "info": "应用运行时按期备份，错过后会补做。请定期清理旧副本。",
+    "info": "应用运行时按期备份，错过后会补做；仅轮替自动备份，绝不动手工备份。",
     "busy": "正在备份…",
     "failed": "未能备份，请检查目录和当前编辑，稍后重试",
     "last": "最近成功备份"
+  },
+  "gc": {
+    "title": "无引用附件清理",
+    "desc": "安全扫描未在笔记、回收站、历史快照、草稿及模板中引用的旧图片（自动保护最近 10 分钟内的新文件）。",
+    "scan": "扫描预览",
+    "scanning": "正在扫描…",
+    "none": "当前没有可清理的无引用图片",
+    "found": "发现 {count} 张可清理图片（约 {size}）",
+    "clean": "清理无引用图片",
+    "confirmTitle": "清理无引用附件",
+    "confirmMessage": "确定永久删除这 {count} 张未被任何笔记、历史快照、回收站、草稿或模板引用的图片（约 {size}）吗？此操作无法撤销。",
+    "cleaned": "已清理 {count} 张图片，释放 {size}",
+    "failed": "扫描或清理失败，请先解决各窗口的保存状态后重试"
   },
   "sidebar": {
     "views": "视图",
@@ -137,6 +167,11 @@
     "noTags": "输入 #标签 自动归类",
     "renameTag": "重命名标签",
     "renameTagPrompt": "输入新的标签名（将同步更新所有相关笔记）",
+    "newWithTag": "以此标签新建笔记",
+    "filterByTag": "筛选此标签",
+    "savedFilters": "收藏筛选",
+    "saveFilter": "收藏当前筛选",
+    "noSavedFilters": "点右上角 + 收藏常用筛选",
     "settings": "设置",
     "shortcuts": "快捷键",
     "newNote": "新建笔记",
@@ -177,7 +212,13 @@
     "outside": "当前笔记不在结果中，返回全部笔记",
     "moreActions": "更多笔记操作",
     "moved": "已移入回收站",
-    "undo": "撤销"
+    "undo": "撤销",
+    "modeNotes": "按笔记",
+    "modeTasks": "按任务",
+    "taskChecked": "已完成任务",
+    "taskConflict": "原笔记已变化，已为你刷新任务列表",
+    "checkTask": "标记任务完成",
+    "noOpenTasks": "太棒了，没有未完成任务"
   },
   "editor": {
     "placeholder": "写下此刻的想法… 支持 #标签、- [ ] 待办、Markdown 与粘贴截图",
@@ -218,6 +259,10 @@
   },
   "inspector": {
     "outline": "大纲",
+    "structure": "结构",
+    "callouts": "标注",
+    "backlinks": "反向链接",
+    "noBacklinks": "暂无其他笔记链接到这篇内容",
     "revisions": "历史",
     "info": "信息",
     "noHeadings": "当前笔记暂无标题结构",
@@ -236,7 +281,8 @@
     "full": "查看完整快照",
     "compare": "比较差异",
     "before": "当前内容 · 变化范围",
-    "after": "恢复后 · 变化范围"
+    "after": "恢复后 · 变化范围",
+    "unchangedLines": "省略 {n} 行未改动内容"
   },
   "quick": {
     "targetChanged": "目标笔记有变化。草稿已保留，请改存新笔记或重新选择目标。",
@@ -266,6 +312,7 @@
     "placeholder": "搜索笔记，或输入 > 执行快捷指令…",
     "noResults": "没有找到匹配项",
     "notesGroup": "笔记",
+    "recentGroup": "最近阅读",
     "actionsGroup": "快捷指令",
     "actionNewNote": "新建笔记",
     "actionToggleLeft": "展开 / 折叠左栏",

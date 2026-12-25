@@ -40,7 +40,7 @@ interface NotesState {
   setTagFilter: (tag: string | null) => Promise<void>;
   setSortBy: (sortBy: SortBy) => Promise<void>;
   setSearchQuery: (query: string) => Promise<void>;
-  createNewNote: () => Promise<boolean>;
+  createNewNote: (initialTag?: string) => Promise<boolean>;
   togglePin: (noteId: string) => Promise<void>;
   softDelete: (noteId: string) => Promise<boolean>;
   restoreNote: (noteId: string) => Promise<void>;
@@ -317,9 +317,9 @@ export function createNotesStore() {
           if (request === summariesId) set({ loadingResults: false, resultsError: true });
         }
       },
-      createNewNote: async () => (await navigate(null, async (_, checkpoint) => {
-        const { selectedTag } = get();
-        if (!editor.startBlank(checkpoint, selectedTag ? "\n\n#" + selectedTag : "")) return false;
+      createNewNote: async (initialTag?: string) => (await navigate(null, async (_, checkpoint) => {
+        const tag = initialTag ?? get().selectedTag;
+        if (!editor.startBlank(checkpoint, tag ? "\n\n#" + tag : "")) return false;
         set({ view: "all", selectedTag: null, searchQuery: "", days: 0 });
         void get().refreshSummariesOnly();
         return true;

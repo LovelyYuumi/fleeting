@@ -63,6 +63,13 @@
     "name": "Template name",
     "manage": "Manage templates",
     "remove": "Remove template",
+    "copyLink": "Copy link",
+    "editLink": "Edit link",
+    "openExternal": "Open in browser",
+    "openNote": "Open note",
+    "brokenLink": "Target note is missing or deleted",
+    "trashedLink": "Target note is in Trash",
+    "linkSearchEmpty": "No matching notes found",
     "meeting": "Meeting template",
     "book": "Reading template",
     "daily": "Daily template",
@@ -109,7 +116,14 @@
     "failed": "Recognition failed. Check the image and retry.",
     "saveFailed": "Choose a new filename with the same extension",
     "none": "No text detected",
-    "brackets": "Remove square brackets from the description"
+    "brackets": "Remove square brackets from the description",
+    "zhPackMissing": "Chinese OCR language pack not found on Windows; using your system language. Add Chinese in Windows Settings → Time & language → Language for better accuracy."
+  },
+  "window": {
+    "minimize": "Minimize",
+    "maximize": "Maximize",
+    "restore": "Restore",
+    "hide": "Hide to tray"
   },
   "backup": {
     "unset": "Not selected",
@@ -119,13 +133,29 @@
     "every0": "Off",
     "every1": "Daily",
     "every7": "Weekly",
+    "keep": "Keep copies",
+    "keepCount": "Latest {n}",
+    "keepAll": "Keep all",
     "choose": "Choose folder",
     "now": "Back up now",
     "noFolder": "Choose a folder to start automatic backups.",
-    "info": "Runs while Fleeting is open and catches up on launch. Review old copies regularly.",
+    "info": "Runs while Fleeting is open and catches up on launch. Rotation only removes automatic backups.",
     "busy": "Backing up…",
     "failed": "Backup failed. Check the folder and pending edits, then retry.",
     "last": "Last successful backup"
+  },
+  "gc": {
+    "title": "Clean up unused attachments",
+    "desc": "Safely scans images no longer referenced by notes, trash, history, drafts, or templates (protects files modified in the last 10 minutes).",
+    "scan": "Scan",
+    "scanning": "Scanning…",
+    "none": "No unused images found",
+    "found": "Found {count} unused images (~{size})",
+    "clean": "Clean up images",
+    "confirmTitle": "Clean Up Unused Images",
+    "confirmMessage": "Permanently delete {count} unused images (~{size}) not referenced by any note, snapshot, trash item, draft, or template? This cannot be undone.",
+    "cleaned": "Removed {count} images, freed {size}",
+    "failed": "Scan or cleanup failed. Resolve pending edits in all windows and retry."
   },
   "sidebar": {
     "views": "Views",
@@ -137,6 +167,11 @@
     "noTags": "Type #tag to organize automatically",
     "renameTag": "Rename tag",
     "renameTagPrompt": "Enter a new tag name (updates all matching notes)",
+    "newWithTag": "New note with this tag",
+    "filterByTag": "Filter by this tag",
+    "savedFilters": "Saved Filters",
+    "saveFilter": "Save current filter",
+    "noSavedFilters": "Click + to save a filter",
     "settings": "Settings",
     "shortcuts": "Shortcuts",
     "newNote": "New Note",
@@ -177,7 +212,13 @@
     "outside": "Outside these results. Show all notes",
     "moreActions": "More note actions",
     "moved": "Moved to trash",
-    "undo": "Undo"
+    "undo": "Undo",
+    "modeNotes": "By Note",
+    "modeTasks": "By Task",
+    "taskChecked": "Task completed",
+    "taskConflict": "Note changed elsewhere. Task list refreshed.",
+    "checkTask": "Complete task",
+    "noOpenTasks": "All caught up! No open tasks."
   },
   "editor": {
     "placeholder": "Capture what's on your mind… Supports #tags, - [ ] tasks, Markdown & pasted screenshots",
@@ -218,6 +259,10 @@
   },
   "inspector": {
     "outline": "Outline",
+    "structure": "Outline",
+    "callouts": "Callouts",
+    "backlinks": "Backlinks",
+    "noBacklinks": "No other notes link here yet",
     "revisions": "History",
     "info": "Info",
     "noHeadings": "No headings in this note",
@@ -236,7 +281,8 @@
     "full": "View full snapshot",
     "compare": "Compare changes",
     "before": "Current text in changed range",
-    "after": "Restored text in changed range"
+    "after": "Restored text in changed range",
+    "unchangedLines": "{n} unchanged lines hidden"
   },
   "quick": {
     "targetChanged": "Target changed. Your draft is safe. Choose New note or reselect the target.",
@@ -266,6 +312,7 @@
     "placeholder": "Search notes, or type > for commands…",
     "noResults": "No matching items",
     "notesGroup": "Notes",
+    "recentGroup": "Recent",
     "actionsGroup": "Commands",
     "actionNewNote": "New Note",
     "actionToggleLeft": "Toggle Left Sidebar",

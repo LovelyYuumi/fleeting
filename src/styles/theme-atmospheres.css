@@ -242,6 +242,14 @@
   }
 }
 
+:root[data-window-hidden="true"] {
+  & .theme-atmosphere::before,
+  & .theme-atmosphere::after,
+  & .theme-atmosphere__motif {
+    animation-play-state: paused !important;
+  }
+}
+
 @media (forced-colors: active) {
   .theme-atmosphere { visibility: hidden; }
 }
